@@ -1,0 +1,4747 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>UPM Assessment Platform v2.2 | TechM Consulting</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&display=swap" rel="stylesheet"/>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body, #root { height: 100%; width: 100%; overflow: hidden; }
+    body { font-family: 'DM Sans', system-ui, -apple-system, sans-serif; }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94A3B8; }
+    @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+    #loading-screen {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; background: #F8FAFC;
+      font-family: 'DM Sans', system-ui, sans-serif; z-index: 9999;
+    }
+    #loading-screen .spinner {
+      width: 40px; height: 40px; border: 3px solid #E2E8F0;
+      border-top-color: #0077B6; border-radius: 50%;
+      animation: spin 0.8s linear infinite; margin-bottom: 16px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #loading-screen p { color: #64748B; font-size: 14px; }
+    #loading-screen .sub { color: #94A3B8; font-size: 12px; margin-top: 4px; }
+    #error-screen {
+      position: fixed; inset: 0; display: none; flex-direction: column;
+      align-items: center; justify-center; background: #FEF2F2;
+      font-family: system-ui, sans-serif; z-index: 9999; padding: 40px;
+    }
+    #error-screen h2 { color: #991B1B; font-size: 18px; margin-bottom: 12px; }
+    #error-screen pre {
+      background: #1E293B; color: #F1F5F9; padding: 16px; border-radius: 8px;
+      font-size: 12px; max-width: 80vw; overflow-x: auto; white-space: pre-wrap;
+      max-height: 300px; overflow-y: auto;
+    }
+    #error-screen .hint { color: #64748B; font-size: 13px; margin-top: 16px; max-width: 500px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div id="loading-screen">
+    <div class="spinner"></div>
+    <p>Loading UPM Assessment Platform...</p>
+    <p class="sub">Initializing application</p>
+  </div>
+  <div id="error-screen">
+    <h2>Something went wrong</h2>
+    <pre id="error-details"></pre>
+    <p class="hint">Open browser DevTools (F12) Console tab for full error details.</p>
+  </div>
+  <div id="root"></div>
+  <script>
+    window.storage = {
+      get: function(key) {
+        var val = localStorage.getItem("upm_" + key);
+        if (val === null) return Promise.reject(new Error("Key not found: " + key));
+        return Promise.resolve({ key: key, value: val, shared: false });
+      },
+      set: function(key, value) {
+        localStorage.setItem("upm_" + key, value);
+        return Promise.resolve({ key: key, value: value, shared: false });
+      },
+      delete: function(key) {
+        localStorage.removeItem("upm_" + key);
+        return Promise.resolve({ key: key, deleted: true, shared: false });
+      },
+      list: function(prefix) {
+        var keys = [];
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i);
+          if (k.indexOf("upm_" + (prefix || "")) === 0) keys.push(k.replace("upm_", ""));
+        }
+        return Promise.resolve({ keys: keys, shared: false });
+      }
+    };
+    window.onerror = function(msg, url, line, col, err) {
+      console.error("Error:", msg, url, line, col, err);
+      var ls = document.getElementById("loading-screen");
+      if (ls) ls.style.display = "none";
+      var es = document.getElementById("error-screen");
+      if (es) es.style.display = "flex";
+      var ed = document.getElementById("error-details");
+      if (ed) ed.textContent = msg + "\nLine: " + line + ", Col: " + col + "\n\n" + (err && err.stack ? err.stack : "");
+    };
+  </script>
+  <script>
+    var useState = React.useState;
+    var useEffect = React.useEffect;
+    var useCallback = React.useCallback;
+    var useMemo = React.useMemo;
+    // SheetJS loaded from CDN - available as global XLSX
+let XLSX_LIB = null;
+async function getXLSX() {
+  if (XLSX_LIB) return XLSX_LIB;
+  if (typeof XLSX !== "undefined") {
+    XLSX_LIB = XLSX;
+    return XLSX_LIB;
+  }
+  return null;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   CONSTANTS & COLORS
+   ═══════════════════════════════════════════════════════════════════ */
+const C = {
+  navy: "#1B2A4A",
+  navyLight: "#243656",
+  teal: "#0077B6",
+  tealLight: "#0EA5E9",
+  red: "#E4002B",
+  redDark: "#B80023",
+  green: "#2D6A4F",
+  greenLight: "#10B981",
+  amber: "#D69E2E",
+  amberLight: "#F59E0B",
+  orange: "#F97316",
+  s50: "#F8FAFC",
+  s100: "#F1F5F9",
+  s200: "#E2E8F0",
+  s300: "#CBD5E1",
+  s400: "#94A3B8",
+  s500: "#64748B",
+  s600: "#475569",
+  s700: "#334155",
+  s800: "#1E293B",
+  white: "#FFFFFF"
+};
+const PILLAR_COLORS = ["#E4002B", "#0077B6", "#2D6A4F", "#D69E2E", "#7C3AED", "#DB2777"];
+let PAIN_COLORS = {
+  None: C.s300,
+  Minor: C.tealLight,
+  Moderate: C.amberLight,
+  Severe: C.orange,
+  Blocking: C.red
+};
+const MATURITY_LABELS = {
+  1: "No Capability",
+  2: "Manual/Basic",
+  3: "Standardized",
+  4: "Automated/Measured",
+  5: "AI-Augmented"
+};
+let PAIN_LEVELS = ["None", "Minor", "Moderate", "Severe", "Blocking"];
+let PAIN_NUMERIC = {
+  None: 0,
+  Minor: 1,
+  Moderate: 2,
+  Severe: 3,
+  Blocking: 4
+};
+let PRIORITY_OPTIONS = ["High", "Medium", "Low"];
+const AUTOMATION_OPTIONS = ["Manual", "Semi-Automated", "Fully Automated"];
+const PAIN_COLOR_GRADIENT = [C.s300, C.tealLight, "#A3D9A5", C.amberLight, C.orange, C.red, "#991B1B"];
+function rebuildPainMaps() {
+  PAIN_COLORS = {};
+  PAIN_NUMERIC = {};
+  PAIN_LEVELS.forEach((p, i) => {
+    PAIN_COLORS[p] = PAIN_COLOR_GRADIENT[Math.min(i, PAIN_COLOR_GRADIENT.length - 1)];
+    PAIN_NUMERIC[p] = i;
+  });
+}
+const TOOL_OPTIONS = ["None/No Tool", "MS Project", "Jira", "Azure DevOps", "ServiceNow", "Planview", "SAP PPM", "Smartsheet", "Confluence", "SharePoint", "Excel/Manual", "Power BI", "Tableau", "Custom/Internal", "Other"];
+const SENIORITY = ["C-Suite", "VP", "Director", "Senior Manager", "Manager"];
+const DEPARTMENTS = ["Engineering", "Finance", "Operations", "IT", "Strategy", "PMO", "HR", "Other"];
+const STRUCTURE_TYPES = ["Functional", "Matrix", "Product-centric", "Hybrid"];
+const GOV_MATURITY = ["Informal", "Emerging", "Defined", "Measured", "Optimized"];
+const PORTFOLIO_SIZES = ["Under 20", "20-50", "50-100", "100-200", "200-500", "500+"];
+const TOOL_CHECKBOXES = ["MS Project", "MS Excel", "Primavera", "SAP PPM", "ServiceNow", "Jira/Jira Align", "Azure DevOps", "Rally", "Planview", "Smartsheet", "Asana", "Monday.com", "Clarity PPM", "Google Sheets", "Notion", "Power BI"];
+const GAP_CHECKBOXES = ["PM tools not connected to finance systems", "No API between agile and traditional PM tools", "Resource data siloed from project data", "No automated reporting pipeline", "Portfolio data not connected to enterprise architecture", "Strategy/OKR tools disconnected from execution"];
+const INDUSTRIES = ["Pharmaceuticals", "Banking & Finance", "Insurance", "Manufacturing", "Telecommunications", "Energy & Utilities", "Healthcare", "Retail & Consumer", "Technology", "Government", "Other"];
+
+/* ═══════════════════════════════════════════════════════════════════
+   UPM FRAMEWORK (6 Pillars, 13 Modules, 60 Items)
+   ═══════════════════════════════════════════════════════════════════ */
+const DEFAULT_FRAMEWORK = [{
+  id: "P1",
+  name: "Process",
+  color: PILLAR_COLORS[0],
+  modules: [{
+    id: "M1",
+    name: "Strategy & Planning",
+    items: [{
+      id: "SP-01",
+      param: "OKR Management",
+      desc: "Measurability, tracking, and alignment of objectives and key results"
+    }, {
+      id: "SP-02",
+      param: "Portfolio Roadmapping",
+      desc: "Strategic roadmap visibility connecting investments to outcomes"
+    }, {
+      id: "SP-03",
+      param: "Scenario Planning",
+      desc: "Ability to model tradeoffs and what-if analyses across portfolios"
+    }, {
+      id: "SP-04",
+      param: "Initiative Planning",
+      desc: "Structured planning process from ideation to execution readiness"
+    }, {
+      id: "SP-05",
+      param: "Strategic Alignment",
+      desc: "Degree to which portfolio investments align to enterprise strategy"
+    }]
+  }, {
+    id: "M2",
+    name: "Demand & Intake",
+    items: [{
+      id: "DI-01",
+      param: "Intake Process",
+      desc: "Standardized process for capturing and routing new demand"
+    }, {
+      id: "DI-02",
+      param: "Demand Prioritization",
+      desc: "Consistent criteria for ranking and sequencing incoming requests"
+    }, {
+      id: "DI-03",
+      param: "Business Case Quality",
+      desc: "Rigor and completeness of business justification for initiatives"
+    }, {
+      id: "DI-04",
+      param: "Capacity Validation",
+      desc: "Demand checked against available capacity before commitment"
+    }, {
+      id: "DI-05",
+      param: "Request Classification",
+      desc: "Automated or structured categorization of demand types"
+    }]
+  }, {
+    id: "M3",
+    name: "Resource & Capacity",
+    items: [{
+      id: "RC-01",
+      param: "Skill Inventory",
+      desc: "Visibility into team skills, certifications, and capability gaps"
+    }, {
+      id: "RC-02",
+      param: "Capacity Planning",
+      desc: "Forward-looking capacity allocation aligned to portfolio demand"
+    }, {
+      id: "RC-03",
+      param: "Resource Allocation",
+      desc: "Process for assigning resources to initiatives based on priority"
+    }, {
+      id: "RC-04",
+      param: "Team Utilization",
+      desc: "Measurement and optimization of team utilization rates"
+    }]
+  }, {
+    id: "M4",
+    name: "Collaboration & Workflow",
+    items: [{
+      id: "CW-01",
+      param: "Approval Workflows",
+      desc: "Structured approval chains for decisions and gate reviews"
+    }, {
+      id: "CW-02",
+      param: "RACI Definitions",
+      desc: "Clear accountability mapping for portfolio processes"
+    }, {
+      id: "CW-03",
+      param: "Cross-team Collaboration",
+      desc: "Mechanisms for inter-team coordination and dependency management"
+    }, {
+      id: "CW-04",
+      param: "SOP Standardization",
+      desc: "Documented and enforced standard operating procedures"
+    }, {
+      id: "CW-05",
+      param: "Notification & Escalation",
+      desc: "Automated alerts and escalation paths for risks and blockers"
+    }]
+  }, {
+    id: "M5",
+    name: "Execution & Delivery",
+    items: [{
+      id: "ED-01",
+      param: "Programme Management",
+      desc: "Structured programme-level oversight and coordination"
+    }, {
+      id: "ED-02",
+      param: "Sprint/PI Planning",
+      desc: "Agile planning cadence with capacity-based commitment"
+    }, {
+      id: "ED-03",
+      param: "Delivery Tracking",
+      desc: "Real-time visibility into initiative progress and health"
+    }, {
+      id: "ED-04",
+      param: "Release Management",
+      desc: "Controlled release processes with change impact assessment"
+    }, {
+      id: "ED-05",
+      param: "Hybrid Execution",
+      desc: "Ability to manage both waterfall and agile work streams"
+    }]
+  }]
+}, {
+  id: "P2",
+  name: "Budgeting",
+  color: PILLAR_COLORS[1],
+  modules: [{
+    id: "M6",
+    name: "Financial Management",
+    items: [{
+      id: "FM-01",
+      param: "Budget Planning",
+      desc: "Annual and rolling budget process tied to portfolio priorities"
+    }, {
+      id: "FM-02",
+      param: "Forecast Accuracy",
+      desc: "Reliability of spend forecasts vs. actuals over time"
+    }, {
+      id: "FM-03",
+      param: "CapEx/OpEx Management",
+      desc: "Proper classification and management of capital vs. operating spend"
+    }, {
+      id: "FM-04",
+      param: "Cost Transparency",
+      desc: "Visibility into true cost of initiatives including hidden costs"
+    }, {
+      id: "FM-05",
+      param: "Unit Economics",
+      desc: "Ability to measure cost per feature, service, or outcome"
+    }]
+  }]
+}, {
+  id: "P3",
+  name: "Governance",
+  color: PILLAR_COLORS[2],
+  modules: [{
+    id: "M7",
+    name: "Governance Framework",
+    items: [{
+      id: "GV-01",
+      param: "Governance Structure",
+      desc: "Defined governance bodies, cadences, and decision authority"
+    }, {
+      id: "GV-02",
+      param: "Decision Authority",
+      desc: "Clear delegation of approval rights by initiative size and risk"
+    }, {
+      id: "GV-03",
+      param: "Compliance Controls",
+      desc: "Embedded compliance checks within portfolio processes"
+    }, {
+      id: "GV-04",
+      param: "Audit Trail",
+      desc: "Complete traceability of decisions, changes, and approvals"
+    }]
+  }, {
+    id: "M8",
+    name: "Risk & Compliance",
+    items: [{
+      id: "RK-01",
+      param: "Risk Register",
+      desc: "Centralized risk tracking with ownership and mitigation plans"
+    }, {
+      id: "RK-02",
+      param: "Regulatory Compliance",
+      desc: "Industry-specific regulatory requirements embedded in processes"
+    }, {
+      id: "RK-03",
+      param: "Audit Management",
+      desc: "Structured audit processes with findings tracking"
+    }, {
+      id: "RK-04",
+      param: "Control Framework",
+      desc: "Defined control points within portfolio lifecycle"
+    }]
+  }]
+}, {
+  id: "P4",
+  name: "Decision Criteria",
+  color: PILLAR_COLORS[3],
+  modules: [{
+    id: "M9",
+    name: "Portfolio Analysis",
+    items: [{
+      id: "PA-01",
+      param: "Prioritization Framework",
+      desc: "WSJF, MoSCoW, or equivalent prioritization methodology"
+    }, {
+      id: "PA-02",
+      param: "Cost-Benefit Analysis",
+      desc: "Structured CBA process for investment decisions"
+    }, {
+      id: "PA-03",
+      param: "Risk Assessment",
+      desc: "Risk-adjusted scoring for initiative selection"
+    }, {
+      id: "PA-04",
+      param: "What-if Modeling",
+      desc: "Scenario modeling capability for portfolio decisions"
+    }, {
+      id: "PA-05",
+      param: "Portfolio Balancing",
+      desc: "Active management of Run/Grow/Transform mix"
+    }]
+  }]
+}, {
+  id: "P5",
+  name: "Tools",
+  color: PILLAR_COLORS[4],
+  modules: [{
+    id: "M10",
+    name: "Reporting & Analytics",
+    items: [{
+      id: "RA-01",
+      param: "Dashboard Quality",
+      desc: "Executive dashboards with drill-through capability"
+    }, {
+      id: "RA-02",
+      param: "Self-serve BI",
+      desc: "Stakeholder ability to create and modify reports"
+    }, {
+      id: "RA-03",
+      param: "Data Accuracy",
+      desc: "Trustworthiness and freshness of portfolio data"
+    }, {
+      id: "RA-04",
+      param: "Report Automation",
+      desc: "Automated generation and distribution of portfolio reports"
+    }, {
+      id: "RA-05",
+      param: "Drill-through Capability",
+      desc: "Ability to navigate from summary to detail in analytics"
+    }]
+  }, {
+    id: "M11",
+    name: "AI Brain Integration",
+    items: [{
+      id: "AI-01",
+      param: "AI Readiness",
+      desc: "Infrastructure and data readiness for AI-powered portfolio insights"
+    }, {
+      id: "AI-02",
+      param: "ML Model Deployment",
+      desc: "Predictive models for forecasting and risk detection"
+    }, {
+      id: "AI-03",
+      param: "AI Governance",
+      desc: "Controls for AI model validation, bias, and explainability"
+    }, {
+      id: "AI-04",
+      param: "Agentic Capabilities",
+      desc: "AI agents for automated portfolio actions and recommendations"
+    }]
+  }, {
+    id: "M12",
+    name: "Integration & Data Platform",
+    items: [{
+      id: "IP-01",
+      param: "API Integration",
+      desc: "API-based connectivity between portfolio and execution tools"
+    }, {
+      id: "IP-02",
+      param: "Data Pipeline",
+      desc: "Automated data flows between source systems and portfolio layer"
+    }, {
+      id: "IP-03",
+      param: "Master Data Management",
+      desc: "Common taxonomy and master data across portfolio tools"
+    }, {
+      id: "IP-04",
+      param: "Event Architecture",
+      desc: "Event-driven integration for real-time portfolio updates"
+    }]
+  }]
+}, {
+  id: "P6",
+  name: "Policies",
+  color: PILLAR_COLORS[5],
+  modules: [{
+    id: "M13",
+    name: "Performance & Value",
+    items: [{
+      id: "PV-01",
+      param: "Benefits Tracking",
+      desc: "Systematic tracking of realized vs. projected benefits"
+    }, {
+      id: "PV-02",
+      param: "OKR Scoring",
+      desc: "Objective scoring methodology with regular cadence"
+    }, {
+      id: "PV-03",
+      param: "Value Realization",
+      desc: "End-to-end process from investment to measured outcome"
+    }, {
+      id: "PV-04",
+      param: "NPS/CSAT Measurement",
+      desc: "User satisfaction measurement for portfolio processes"
+    }, {
+      id: "PV-05",
+      param: "Outcome Attribution",
+      desc: "Ability to attribute business outcomes to specific initiatives"
+    }]
+  }]
+}];
+
+// Flatten helpers
+let UPM_FRAMEWORK = JSON.parse(JSON.stringify(DEFAULT_FRAMEWORK));
+function recomputeFrameworkHelpers() {
+  ALL_ITEMS = UPM_FRAMEWORK.flatMap(p => p.modules.flatMap(m => m.items.map(i => ({
+    ...i,
+    pillarId: p.id,
+    pillarName: p.name,
+    pillarColor: p.color,
+    moduleId: m.id,
+    moduleName: m.name
+  }))));
+  ALL_MODULES = UPM_FRAMEWORK.flatMap(p => p.modules.map(m => ({
+    ...m,
+    pillarId: p.id,
+    pillarName: p.name,
+    pillarColor: p.color,
+    itemCount: m.items.length
+  })));
+}
+let ALL_ITEMS = UPM_FRAMEWORK.flatMap(p => p.modules.flatMap(m => m.items.map(i => ({
+  ...i,
+  pillarId: p.id,
+  pillarName: p.name,
+  pillarColor: p.color,
+  moduleId: m.id,
+  moduleName: m.name
+}))));
+let ALL_MODULES = UPM_FRAMEWORK.flatMap(p => p.modules.map(m => ({
+  ...m,
+  pillarId: p.id,
+  pillarName: p.name,
+  pillarColor: p.color,
+  itemCount: m.items.length
+})));
+
+/* Admin config storage keys */
+const ADMIN_KEYS = {
+  framework: "upm_admin_framework",
+  painLevels: "upm_admin_pain_levels",
+  priorityOptions: "upm_admin_priority_options",
+  password: "upm_admin_password",
+  fwVersion: "upm_admin_fw_version"
+};
+const DEFAULT_ADMIN_PW = "TechM2026";
+function loadAdminConfig() {
+  try {
+    const fw = localStorage.getItem(ADMIN_KEYS.framework);
+    if (fw) {
+      UPM_FRAMEWORK = JSON.parse(fw);
+      recomputeFrameworkHelpers();
+    }
+    const pl = localStorage.getItem(ADMIN_KEYS.painLevels);
+    if (pl) {
+      PAIN_LEVELS = JSON.parse(pl);
+      rebuildPainMaps();
+    }
+    const po = localStorage.getItem(ADMIN_KEYS.priorityOptions);
+    if (po) PRIORITY_OPTIONS = JSON.parse(po);
+  } catch (e) {
+    console.error("Admin config load error:", e);
+  }
+}
+function saveAdminFramework(fw) {
+  localStorage.setItem(ADMIN_KEYS.framework, JSON.stringify(fw));
+  const ver = parseInt(localStorage.getItem(ADMIN_KEYS.fwVersion) || "0", 10) + 1;
+  localStorage.setItem(ADMIN_KEYS.fwVersion, String(ver));
+  UPM_FRAMEWORK = fw;
+  recomputeFrameworkHelpers();
+}
+function saveAdminPainLevels(levels) {
+  localStorage.setItem(ADMIN_KEYS.painLevels, JSON.stringify(levels));
+  PAIN_LEVELS = levels;
+  rebuildPainMaps();
+}
+function saveAdminPriorityOptions(opts) {
+  localStorage.setItem(ADMIN_KEYS.priorityOptions, JSON.stringify(opts));
+  PRIORITY_OPTIONS = opts;
+}
+function getAdminPassword() {
+  return localStorage.getItem(ADMIN_KEYS.password) || DEFAULT_ADMIN_PW;
+}
+function setAdminPassword(pw) {
+  localStorage.setItem(ADMIN_KEYS.password, pw);
+}
+function hasScoresForItem(itemId) {
+  try {
+    const raw = localStorage.getItem("upm_upm-v2-engagement");
+    if (!raw) return false;
+    const eng = JSON.parse(raw);
+    return eng.stakeholders.some(s => eng.responses[s.id]?.[itemId]?.score);
+  } catch {
+    return false;
+  }
+}
+/* Load admin config on startup (before React mounts) */
+loadAdminConfig();
+
+/* ═══════════════════════════════════════════════════════════════════
+   SAMPLE DATA
+   ═══════════════════════════════════════════════════════════════════ */
+// Seeded PRNG for deterministic sample data
+function mulberry32(a) {
+  return function () {
+    a |= 0;
+    a = a + 0x6D2B79F5 | 0;
+    var t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function generateSampleData() {
+  const seed = mulberry32(42);
+  const stakeholders = [{
+    id: "s1",
+    name: "Sarah Chen",
+    role: "VP Technology",
+    department: "IT",
+    seniority: "VP",
+    coverageFocus: ["P1", "P4", "P5"],
+    isComplete: true
+  }, {
+    id: "s2",
+    name: "Mark Williams",
+    role: "Head of PMO",
+    department: "PMO",
+    seniority: "Director",
+    coverageFocus: ["P1", "P2", "P3"],
+    isComplete: true
+  }, {
+    id: "s3",
+    name: "Lisa Park",
+    role: "Director Finance",
+    department: "Finance",
+    seniority: "Director",
+    coverageFocus: ["P2", "P3", "P6"],
+    isComplete: true
+  }];
+  const tools = ["Jira", "ServiceNow", "Excel/Manual", "Planview", "SharePoint", "Power BI", "Azure DevOps", "Custom/Internal"];
+  const responses = {
+    s1: {},
+    s2: {},
+    s3: {}
+  };
+  const rng = (min, max) => Math.floor(seed() * (max - min + 1)) + min;
+  const pick = arr => arr[Math.floor(seed() * arr.length)];
+  const pillarProfiles = {
+    P1: {
+      baseScore: 3,
+      painBias: "Moderate",
+      s1: true,
+      s2: true,
+      s3: false
+    },
+    P2: {
+      baseScore: 2,
+      painBias: "Severe",
+      s1: false,
+      s2: true,
+      s3: true
+    },
+    P3: {
+      baseScore: 3,
+      painBias: "Minor",
+      s1: false,
+      s2: true,
+      s3: true
+    },
+    P4: {
+      baseScore: 2,
+      painBias: "Moderate",
+      s1: true,
+      s2: true,
+      s3: false
+    },
+    P5: {
+      baseScore: 2,
+      painBias: "Severe",
+      s1: true,
+      s2: false,
+      s3: false
+    },
+    P6: {
+      baseScore: 2,
+      painBias: "Moderate",
+      s1: false,
+      s2: false,
+      s3: true
+    }
+  };
+  const divergenceItems = ["DI-02", "RC-02", "FM-04", "GV-01", "ED-03", "PA-01", "RA-01", "CW-03"];
+  ALL_ITEMS.forEach(item => {
+    const prof = pillarProfiles[item.pillarId];
+    const addResponse = (sid, scoreAdj, painOverride) => {
+      const base = Math.max(1, Math.min(5, prof.baseScore + scoreAdj + rng(-1, 1)));
+      let pain = painOverride || prof.painBias;
+      if (!painOverride && seed() > 0.6) pain = pick(PAIN_LEVELS);
+      responses[sid][item.id] = {
+        score: base,
+        priority: base <= 2 ? "High" : base <= 3 ? "Medium" : "Low",
+        automation: base <= 2 ? "Manual" : base <= 3 ? "Semi-Automated" : "Fully Automated",
+        pain: pain,
+        tool: pick(tools),
+        toolOther: "",
+        evidence: `Assessment based on current ${item.param.toLowerCase()} practices and observed maturity level.`
+      };
+    };
+    const isDivergent = divergenceItems.includes(item.id);
+    if (prof.s1) {
+      addResponse("s1", isDivergent ? 2 : 0, null);
+    }
+    if (prof.s2) {
+      addResponse("s2", isDivergent ? -1 : 0, null);
+    }
+    if (prof.s3) {
+      addResponse("s3", 0, null);
+    }
+  });
+
+  // Force-overlap: ensure 2+ scorers for all divergence items
+  ["DI-02", "RC-02", "ED-03", "PA-01", "RA-01", "CW-03"].forEach(id => {
+    if (!responses.s1[id]) {
+      responses.s1[id] = {
+        ...(responses.s2[id] || responses.s3[id]),
+        score: Math.min(5, ((responses.s2[id] || responses.s3[id])?.score || 3) + 2)
+      };
+    }
+    if (!responses.s2[id]) {
+      responses.s2[id] = {
+        ...(responses.s1[id] || responses.s3[id]),
+        score: Math.max(1, ((responses.s1[id] || responses.s3[id])?.score || 3) - 2)
+      };
+    }
+  });
+
+  // Deterministic overrides: guarantee divergence triggers (score gap >= 2 or pain conflict)
+  // FM-04 (P2: s2 + s3 score): force pain conflict Blocking vs None, plus score gap
+  responses.s2["FM-04"] = {
+    score: 1,
+    priority: "High",
+    automation: "Manual",
+    pain: "Blocking",
+    tool: "Excel/Manual",
+    toolOther: "",
+    evidence: "No cost transparency. Finance systems disconnected from project tracking."
+  };
+  responses.s3["FM-04"] = {
+    score: 4,
+    priority: "Low",
+    automation: "Semi-Automated",
+    pain: "None",
+    tool: "SAP PPM",
+    toolOther: "",
+    evidence: "Finance has adequate visibility through existing SAP integration."
+  };
+  // GV-01 (P3: s2 + s3 score): force score gap of 3
+  responses.s2["GV-01"] = {
+    score: 1,
+    priority: "High",
+    automation: "Manual",
+    pain: "Severe",
+    tool: "Excel/Manual",
+    toolOther: "",
+    evidence: "Governance is ad-hoc. No formal structure or cadence exists."
+  };
+  responses.s3["GV-01"] = {
+    score: 4,
+    priority: "Low",
+    automation: "Semi-Automated",
+    pain: "Minor",
+    tool: "ServiceNow",
+    toolOther: "",
+    evidence: "Finance governance processes are mature and well-documented."
+  };
+  // CW-03 (P1: s1 + s2 score): force score gap of 3
+  responses.s1["CW-03"] = {
+    score: 5,
+    priority: "Low",
+    automation: "Fully Automated",
+    pain: "None",
+    tool: "Jira",
+    toolOther: "",
+    evidence: "Strong cross-team collaboration tooling in place via Jira boards."
+  };
+  responses.s2["CW-03"] = {
+    score: 2,
+    priority: "High",
+    automation: "Manual",
+    pain: "Severe",
+    tool: "Excel/Manual",
+    toolOther: "",
+    evidence: "Cross-team coordination relies on manual email chains and meetings."
+  };
+  const resolutions = {};
+  ["DI-02", "RC-02", "ED-03", "PA-01", "RA-01"].forEach(id => {
+    const allScores = Object.values(responses).map(r => r[id]?.score).filter(Boolean);
+    resolutions[id] = {
+      resolvedScore: Math.round(allScores.reduce((a, b) => a + b, 0) / allScores.length),
+      resolvedPriority: "High",
+      resolvedAutomation: "Semi-Automated",
+      resolvedPain: "Moderate",
+      resolvedTool: responses.s1[id]?.tool || "Jira",
+      consultantNotes: "Resolved based on combined stakeholder input.",
+      autoResolved: false
+    };
+  });
+  return {
+    id: "eng-001",
+    clientName: "Pharma-Alpha",
+    industry: "Pharmaceuticals",
+    region: "EMEA",
+    date: "2026-02-15",
+    engagementLead: "Alok Ranjan",
+    notes: "Initial UPM maturity assessment for GP&T division.",
+    status: "resolution",
+    orgContext: {
+      structure: "Matrix",
+      methodology: {
+        waterfall: 40,
+        agile: 40,
+        hybrid: 20
+      },
+      portfolioSize: "100-200",
+      governanceMaturity: "Emerging",
+      currentTools: ["ServiceNow", "Jira/Jira Align", "Planview", "Excel/Manual"],
+      currentToolsOther: "",
+      integrationGaps: ["PM tools not connected to finance systems", "No automated reporting pipeline", "Strategy/OKR tools disconnected from execution"],
+      integrationGapsOther: ""
+    },
+    stakeholders,
+    responses,
+    resolutions,
+    roadmap: {}
+  };
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   UTILITY FUNCTIONS
+   ═══════════════════════════════════════════════════════════════════ */
+const avg = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+const matColor = s => s >= 4.5 ? "#2D6A4F" : s >= 3.5 ? "#0077B6" : s >= 2.5 ? "#D69E2E" : s >= 1.5 ? "#F97316" : "#E4002B";
+function detectDivergences(engagement) {
+  const divs = [];
+  ALL_ITEMS.forEach(item => {
+    const scorers = engagement.stakeholders.filter(s => engagement.responses[s.id]?.[item.id]?.score);
+    if (scorers.length < 2) return;
+    const scores = scorers.map(s => engagement.responses[s.id][item.id].score);
+    const pains = scorers.map(s => engagement.responses[s.id][item.id].pain);
+    const maxGap = Math.max(...scores) - Math.min(...scores);
+    const hasBlockingConflict = pains.includes("Blocking") && (pains.includes("None") || pains.includes("Minor"));
+    if (maxGap >= 2 || hasBlockingConflict) {
+      divs.push({
+        itemId: item.id,
+        item,
+        scorers,
+        scores: scorers.map(s => ({
+          stakeholder: s,
+          ...engagement.responses[s.id][item.id]
+        })),
+        scoreGap: maxGap >= 2,
+        painConflict: hasBlockingConflict,
+        resolved: !!engagement.resolutions[item.id]
+      });
+    }
+  });
+  return divs;
+}
+function getResolvedScores(engagement) {
+  const resolved = {};
+  const divItems = new Set(detectDivergences(engagement).map(d => d.itemId));
+  ALL_ITEMS.forEach(item => {
+    if (engagement.resolutions[item.id]) {
+      const r = engagement.resolutions[item.id];
+      resolved[item.id] = {
+        score: r.resolvedScore,
+        priority: r.resolvedPriority,
+        automation: r.resolvedAutomation,
+        pain: r.resolvedPain,
+        tool: r.resolvedTool
+      };
+    } else {
+      // Single scorer or no divergence: take first available
+      const scorers = engagement.stakeholders.filter(s => engagement.responses[s.id]?.[item.id]?.score);
+      if (scorers.length === 1) {
+        const r = engagement.responses[scorers[0].id][item.id];
+        resolved[item.id] = {
+          score: r.score,
+          priority: r.priority,
+          automation: r.automation,
+          pain: r.pain,
+          tool: r.tool
+        };
+      } else if (scorers.length > 1) {
+        const scores = scorers.map(s => engagement.responses[s.id][item.id].score);
+        if (divItems.has(item.id)) {
+          // Unresolved divergent item: use conservative (min) score, highest pain, High priority
+          const minIdx = scores.indexOf(Math.min(...scores));
+          const worst = engagement.responses[scorers[minIdx].id][item.id];
+          const worstPain = scorers.map(s => engagement.responses[s.id][item.id].pain).sort((a, b) => PAIN_NUMERIC[b] - PAIN_NUMERIC[a])[0];
+          resolved[item.id] = {
+            score: Math.min(...scores),
+            priority: "High",
+            automation: worst.automation,
+            pain: worstPain,
+            tool: worst.tool
+          };
+        } else {
+          // Multiple scorers, no divergence flagged (gap < 2 and no pain conflict): average score, take first for others
+          const first = engagement.responses[scorers[0].id][item.id];
+          resolved[item.id] = {
+            score: Math.round(avg(scores)),
+            priority: first.priority,
+            automation: first.automation,
+            pain: first.pain,
+            tool: first.tool
+          };
+        }
+      }
+    }
+  });
+  return resolved;
+}
+function autoSuggestRoadmap(resolved) {
+  const roadmap = {};
+  Object.entries(resolved).forEach(([itemId, data]) => {
+    if (!data?.score) return;
+    const isHighPri = data.priority === "High";
+    const isSeverePain = data.pain === "Severe" || data.pain === "Blocking";
+    const isLowMat = data.score <= 2;
+    const isMedPri = data.priority === "Medium";
+    const isModPain = data.pain === "Moderate";
+    const isMat3 = data.score === 3;
+    let phase = 3;
+    if (isHighPri && isSeverePain && isLowMat) phase = 1;else if (isHighPri && (isSeverePain || isLowMat)) phase = 1;else if (isMedPri || isModPain || isHighPri && isMat3) phase = 2;
+    roadmap[itemId] = {
+      phase,
+      targetMaturity: Math.min(5, data.score + (phase === 1 ? 2 : 1)),
+      isManualOverride: false
+    };
+  });
+  return roadmap;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   STORAGE
+   ═══════════════════════════════════════════════════════════════════ */
+async function loadData() {
+  try {
+    const r = await window.storage.get("upm-v2-engagement");
+    return r ? JSON.parse(r.value) : null;
+  } catch {
+    return null;
+  }
+}
+async function saveData(d) {
+  try {
+    await window.storage.set("upm-v2-engagement", JSON.stringify(d));
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   SHARED COMPONENTS
+   ═══════════════════════════════════════════════════════════════════ */
+const Pill = ({
+  label,
+  color,
+  textColor = "#FFF",
+  small
+}) => /*#__PURE__*/React.createElement("span", {
+  className: `inline-flex items-center rounded-full font-medium ${small ? "px-2 py-0.5 text-xs" : "px-2.5 py-1 text-xs"}`,
+  style: {
+    backgroundColor: color,
+    color: textColor
+  }
+}, label);
+const ScoreBadge = ({
+  score,
+  size = "md"
+}) => {
+  const sz = size === "lg" ? "w-14 h-14 text-xl" : size === "sm" ? "w-8 h-8 text-xs" : "w-10 h-10 text-sm";
+  return /*#__PURE__*/React.createElement("div", {
+    className: `${sz} rounded-full flex items-center justify-center font-bold text-white shrink-0`,
+    style: {
+      backgroundColor: matColor(score)
+    }
+  }, score > 0 ? score.toFixed(1) : "--");
+};
+const ProgressBar = ({
+  value,
+  color = C.teal,
+  h = 6
+}) => /*#__PURE__*/React.createElement("div", {
+  className: "w-full rounded-full overflow-hidden",
+  style: {
+    backgroundColor: C.s200,
+    height: h
+  }
+}, /*#__PURE__*/React.createElement("div", {
+  className: "rounded-full transition-all duration-500",
+  style: {
+    width: `${Math.min(value, 100)}%`,
+    backgroundColor: color,
+    height: h
+  }
+}));
+const StatCard = ({
+  label,
+  value,
+  sub,
+  color = C.navy
+}) => /*#__PURE__*/React.createElement("div", {
+  className: "bg-white rounded-xl p-4 border border-slate-200"
+}, /*#__PURE__*/React.createElement("p", {
+  className: "text-xs uppercase tracking-wider mb-1",
+  style: {
+    color: C.s400
+  }
+}, label), /*#__PURE__*/React.createElement("p", {
+  className: "text-2xl font-bold",
+  style: {
+    color
+  }
+}, value), sub && /*#__PURE__*/React.createElement("p", {
+  className: "text-xs mt-1",
+  style: {
+    color: C.s400
+  }
+}, sub));
+const SectionHeader = ({
+  children,
+  sub
+}) => /*#__PURE__*/React.createElement("div", {
+  className: "mb-4"
+}, /*#__PURE__*/React.createElement("h2", {
+  className: "text-lg font-bold",
+  style: {
+    color: C.navy
+  }
+}, children), sub && /*#__PURE__*/React.createElement("p", {
+  className: "text-xs mt-0.5",
+  style: {
+    color: C.s400
+  }
+}, sub));
+const SegmentedControl = ({
+  options,
+  value,
+  onChange,
+  colors
+}) => /*#__PURE__*/React.createElement("div", {
+  className: "flex gap-1"
+}, options.map((opt, i) => {
+  const active = (typeof opt === "object" ? opt.value : opt) === value;
+  const label = typeof opt === "object" ? opt.label : opt;
+  const val = typeof opt === "object" ? opt.value : opt;
+  const bg = active ? colors?.[i] || C.teal : C.s100;
+  const fg = active ? "#FFF" : C.s500;
+  return /*#__PURE__*/React.createElement("button", {
+    key: val,
+    onClick: () => onChange(val),
+    className: "px-2.5 py-1.5 rounded-md text-xs font-semibold transition-all",
+    style: {
+      backgroundColor: bg,
+      color: fg
+    }
+  }, label);
+}));
+
+/* ═══════════════════════════════════════════════════════════════════
+   SCREEN: SETUP (Simplified)
+   ═══════════════════════════════════════════════════════════════════ */
+function SetupView({
+  engagement,
+  onUpdate
+}) {
+  const e = engagement;
+  const [methodologyLock, setMethodologyLock] = useState("hybrid");
+  const upd = (path, val) => {
+    const copy = JSON.parse(JSON.stringify(e));
+    const keys = path.split(".");
+    let obj = copy;
+    for (let i = 0; i < keys.length - 1; i++) obj = obj[keys[i]];
+    obj[keys[keys.length - 1]] = val;
+    onUpdate(copy);
+  };
+  const updOrg = (k, v) => upd(`orgContext.${k}`, v);
+  const toggleArr = (path, val) => {
+    const arr = path.split(".").reduce((o, k) => o[k], e);
+    upd(path, arr.includes(val) ? arr.filter(x => x !== val) : [...arr, val]);
+  };
+  const addStakeholder = () => {
+    const copy = JSON.parse(JSON.stringify(e));
+    copy.stakeholders.push({
+      id: `s${Date.now()}`,
+      name: "",
+      role: "",
+      department: "IT",
+      seniority: "Director",
+      coverageFocus: [],
+      isComplete: false
+    });
+    copy.responses[copy.stakeholders[copy.stakeholders.length - 1].id] = {};
+    onUpdate(copy);
+  };
+  const removeStakeholder = sid => {
+    const copy = JSON.parse(JSON.stringify(e));
+    copy.stakeholders = copy.stakeholders.filter(s => s.id !== sid);
+    delete copy.responses[sid];
+    onUpdate(copy);
+  };
+  const updStakeholder = (sid, field, val) => {
+    const copy = JSON.parse(JSON.stringify(e));
+    const s = copy.stakeholders.find(x => x.id === sid);
+    if (s) s[field] = val;
+    onUpdate(copy);
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    className: "space-y-8 max-w-4xl"
+  }, /*#__PURE__*/React.createElement(SectionHeader, {
+    sub: "Configure client metadata, organizational context, and stakeholder roster"
+  }, "Assessment Setup"), /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl border border-slate-200 p-6"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold mb-4",
+    style: {
+      color: C.navy
+    }
+  }, "Client Information"), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-3 gap-4"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-1",
+    style: {
+      color: C.s600
+    }
+  }, "Client Name (anonymized)"), /*#__PURE__*/React.createElement("input", {
+    value: e.clientName,
+    onChange: ev => upd("clientName", ev.target.value),
+    className: "w-full px-3 py-2 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-sky-500",
+    style: {
+      borderColor: C.s200
+    },
+    placeholder: "e.g. Pharma-001"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-1",
+    style: {
+      color: C.s600
+    }
+  }, "Industry"), /*#__PURE__*/React.createElement("select", {
+    value: e.industry,
+    onChange: ev => upd("industry", ev.target.value),
+    className: "w-full px-3 py-2 rounded-lg border text-sm bg-white focus:outline-none focus:ring-2 focus:ring-sky-500",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "Select"), INDUSTRIES.map(i => /*#__PURE__*/React.createElement("option", {
+    key: i,
+    value: i
+  }, i)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-1",
+    style: {
+      color: C.s600
+    }
+  }, "Assessment Date"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: e.date,
+    onChange: ev => upd("date", ev.target.value),
+    className: "w-full px-3 py-2 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-sky-500",
+    style: {
+      borderColor: C.s200
+    }
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-1",
+    style: {
+      color: C.s600
+    }
+  }, "Engagement Lead"), /*#__PURE__*/React.createElement("input", {
+    value: e.engagementLead,
+    onChange: ev => upd("engagementLead", ev.target.value),
+    className: "w-full px-3 py-2 rounded-lg border text-sm focus:outline-none focus:ring-2 focus:ring-sky-500",
+    style: {
+      borderColor: C.s200
+    }
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-1",
+    style: {
+      color: C.s600
+    }
+  }, "Region"), /*#__PURE__*/React.createElement("select", {
+    value: e.region,
+    onChange: ev => upd("region", ev.target.value),
+    className: "w-full px-3 py-2 rounded-lg border text-sm bg-white focus:outline-none focus:ring-2 focus:ring-sky-500",
+    style: {
+      borderColor: C.s200
+    }
+  }, ["EMEA", "North America", "APAC", "LATAM", "Global"].map(r => /*#__PURE__*/React.createElement("option", {
+    key: r
+  }, r)))))), /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl border border-slate-200 p-6"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold mb-4",
+    style: {
+      color: C.navy
+    }
+  }, "Organizational Context"), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-5"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-2",
+    style: {
+      color: C.s600
+    }
+  }, "Organizational Structure"), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-2"
+  }, STRUCTURE_TYPES.map(t => /*#__PURE__*/React.createElement("button", {
+    key: t,
+    onClick: () => updOrg("structure", t),
+    className: `px-4 py-2 rounded-lg text-xs font-medium border transition-all ${e.orgContext.structure === t ? "text-white border-transparent" : "border-slate-200"}`,
+    style: e.orgContext.structure === t ? {
+      backgroundColor: C.teal
+    } : {
+      color: C.s600
+    }
+  }, t)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-2",
+    style: {
+      color: C.s600
+    }
+  }, "Delivery Methodology Mix"), /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-2 mb-3"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-xs",
+    style: {
+      color: C.s500
+    }
+  }, "Auto-calculate:"), /*#__PURE__*/React.createElement("select", {
+    value: methodologyLock,
+    onChange: ev => setMethodologyLock(ev.target.value),
+    className: "px-2 py-1 rounded border text-xs bg-white",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("option", {
+    value: "waterfall"
+  }, "Waterfall"), /*#__PURE__*/React.createElement("option", {
+    value: "agile"
+  }, "Agile"), /*#__PURE__*/React.createElement("option", {
+    value: "hybrid"
+  }, "Hybrid"))), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-3 gap-4"
+  }, ["waterfall", "agile", "hybrid"].map(k => {
+    const isLocked = k === methodologyLock;
+    const val = e.orgContext.methodology[k];
+    return /*#__PURE__*/React.createElement("div", {
+      key: k
+    }, /*#__PURE__*/React.createElement("label", {
+      className: "text-xs capitalize",
+      style: {
+        color: isLocked ? C.s300 : C.s500
+      }
+    }, k, ": ", val, "% ", isLocked ? "(auto)" : ""), isLocked ? /*#__PURE__*/React.createElement("div", {
+      className: "w-full h-2 rounded-full mt-2",
+      style: {
+        backgroundColor: C.s200
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "h-full rounded-full",
+      style: {
+        width: `${val}%`,
+        backgroundColor: C.s300
+      }
+    })) : /*#__PURE__*/React.createElement("input", {
+      type: "range",
+      min: 0,
+      max: 100,
+      step: 1,
+      value: val,
+      onChange: ev => {
+        const copy = JSON.parse(JSON.stringify(e));
+        const newVal = Number(ev.target.value);
+        const others = ["waterfall", "agile", "hybrid"].filter(x => x !== k && x !== methodologyLock);
+        const otherFreeVal = copy.orgContext.methodology[others[0]];
+        const maxAllowed = Math.max(0, 100 - otherFreeVal);
+        const clamped = Math.min(Math.max(0, newVal), maxAllowed);
+        copy.orgContext.methodology[k] = clamped;
+        copy.orgContext.methodology[methodologyLock] = Math.max(0, 100 - clamped - otherFreeVal);
+        onUpdate(copy);
+      },
+      className: "w-full"
+    }));
+  })), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mt-1",
+    style: {
+      color: Object.values(e.orgContext.methodology).reduce((a, b) => a + b, 0) === 100 ? C.s400 : C.red
+    }
+  }, "Total: ", Object.values(e.orgContext.methodology).reduce((a, b) => a + b, 0), "%")), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-2 gap-4"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-2",
+    style: {
+      color: C.s600
+    }
+  }, "Active Portfolio Size"), /*#__PURE__*/React.createElement("select", {
+    value: e.orgContext.portfolioSize,
+    onChange: ev => updOrg("portfolioSize", ev.target.value),
+    className: "w-full px-3 py-2 rounded-lg border text-sm bg-white",
+    style: {
+      borderColor: C.s200
+    }
+  }, PORTFOLIO_SIZES.map(s => /*#__PURE__*/React.createElement("option", {
+    key: s
+  }, s)))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-2",
+    style: {
+      color: C.s600
+    }
+  }, "Governance Maturity"), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1"
+  }, GOV_MATURITY.map(g => /*#__PURE__*/React.createElement("button", {
+    key: g,
+    onClick: () => updOrg("governanceMaturity", g),
+    className: `px-2.5 py-1.5 rounded-md text-xs font-medium border transition-all ${e.orgContext.governanceMaturity === g ? "text-white border-transparent" : "border-slate-200"}`,
+    style: e.orgContext.governanceMaturity === g ? {
+      backgroundColor: C.green
+    } : {
+      color: C.s600
+    }
+  }, g))))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-2",
+    style: {
+      color: C.s600
+    }
+  }, "Current Tooling (select all in use)"), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap gap-2"
+  }, TOOL_CHECKBOXES.map(t => /*#__PURE__*/React.createElement("label", {
+    key: t,
+    className: `flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition-all ${e.orgContext.currentTools.includes(t) ? "border-sky-300 bg-sky-50" : "border-slate-200"}`
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: e.orgContext.currentTools.includes(t),
+    onChange: () => toggleArr("orgContext.currentTools", t),
+    className: "rounded"
+  }), t))), /*#__PURE__*/React.createElement("input", {
+    value: e.orgContext.currentToolsOther || "",
+    onChange: ev => updOrg("currentToolsOther", ev.target.value),
+    placeholder: "Other tools (comma-separated)",
+    className: "w-full mt-2 px-3 py-2 rounded-lg border text-xs",
+    style: {
+      borderColor: C.s200
+    }
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-2",
+    style: {
+      color: C.s600
+    }
+  }, "Key Integration Gaps"), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-1.5"
+  }, GAP_CHECKBOXES.map(g => /*#__PURE__*/React.createElement("label", {
+    key: g,
+    className: `flex items-center gap-2 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-all ${e.orgContext.integrationGaps.includes(g) ? "border-orange-300 bg-orange-50" : "border-slate-200"}`
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: e.orgContext.integrationGaps.includes(g),
+    onChange: () => toggleArr("orgContext.integrationGaps", g),
+    className: "rounded"
+  }), g))), /*#__PURE__*/React.createElement("input", {
+    value: e.orgContext.integrationGapsOther || "",
+    onChange: ev => updOrg("integrationGapsOther", ev.target.value),
+    placeholder: "Other integration gaps (free text)",
+    className: "w-full mt-2 px-3 py-2 rounded-lg border text-xs",
+    style: {
+      borderColor: C.s200
+    }
+  })))), /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl border border-slate-200 p-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-4"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold",
+    style: {
+      color: C.navy
+    }
+  }, "Stakeholder Roster (", e.stakeholders.length, ")"), /*#__PURE__*/React.createElement("button", {
+    onClick: addStakeholder,
+    className: "px-3 py-1.5 rounded-lg text-xs font-medium text-white",
+    style: {
+      backgroundColor: C.teal
+    }
+  }, "+ Add Stakeholder")), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-3"
+  }, e.stakeholders.map((s, i) => /*#__PURE__*/React.createElement("div", {
+    key: s.id,
+    className: "border rounded-lg p-4",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-5 gap-3"
+  }, /*#__PURE__*/React.createElement("input", {
+    value: s.name,
+    onChange: ev => updStakeholder(s.id, "name", ev.target.value),
+    placeholder: "Name",
+    className: "px-2.5 py-1.5 rounded border text-xs",
+    style: {
+      borderColor: C.s200
+    }
+  }), /*#__PURE__*/React.createElement("input", {
+    value: s.role,
+    onChange: ev => updStakeholder(s.id, "role", ev.target.value),
+    placeholder: "Role/Title",
+    className: "px-2.5 py-1.5 rounded border text-xs",
+    style: {
+      borderColor: C.s200
+    }
+  }), /*#__PURE__*/React.createElement("select", {
+    value: s.department,
+    onChange: ev => updStakeholder(s.id, "department", ev.target.value),
+    className: "px-2.5 py-1.5 rounded border text-xs bg-white",
+    style: {
+      borderColor: C.s200
+    }
+  }, DEPARTMENTS.map(d => /*#__PURE__*/React.createElement("option", {
+    key: d
+  }, d))), /*#__PURE__*/React.createElement("select", {
+    value: s.seniority,
+    onChange: ev => updStakeholder(s.id, "seniority", ev.target.value),
+    className: "px-2.5 py-1.5 rounded border text-xs bg-white",
+    style: {
+      borderColor: C.s200
+    }
+  }, SENIORITY.map(sen => /*#__PURE__*/React.createElement("option", {
+    key: sen
+  }, sen))), /*#__PURE__*/React.createElement("button", {
+    onClick: () => removeStakeholder(s.id),
+    className: "px-2 py-1 rounded text-xs text-red-500 hover:bg-red-50 transition-colors self-center"
+  }, "Remove")), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1.5 mt-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-xs self-center mr-1",
+    style: {
+      color: C.s400
+    }
+  }, "Focus:"), UPM_FRAMEWORK.map(p => /*#__PURE__*/React.createElement("button", {
+    key: p.id,
+    onClick: () => {
+      const copy = JSON.parse(JSON.stringify(e));
+      const st = copy.stakeholders.find(x => x.id === s.id);
+      st.coverageFocus = st.coverageFocus.includes(p.id) ? st.coverageFocus.filter(x => x !== p.id) : [...st.coverageFocus, p.id];
+      onUpdate(copy);
+    },
+    className: `px-2 py-1 rounded text-xs font-medium transition-all ${s.coverageFocus.includes(p.id) ? "text-white" : "border"}`,
+    style: s.coverageFocus.includes(p.id) ? {
+      backgroundColor: p.color
+    } : {
+      borderColor: C.s200,
+      color: C.s500
+    }
+  }, p.name))))))));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   SCREEN: DATA CAPTURE
+   ═══════════════════════════════════════════════════════════════════ */
+function DataCaptureView({
+  engagement,
+  onUpdate
+}) {
+  const [activeStakeholder, setActiveStakeholder] = useState(engagement.stakeholders[0]?.id);
+  const [activePillar, setActivePillar] = useState("P1");
+  const [activeModule, setActiveModule] = useState("M1");
+
+  // W06 fix: reset if active stakeholder removed
+  const validStk = engagement.stakeholders.find(s => s.id === activeStakeholder);
+  useEffect(() => {
+    if (!validStk && engagement.stakeholders.length > 0) {
+      setActiveStakeholder(engagement.stakeholders[0].id);
+    }
+  }, [engagement.stakeholders, validStk]);
+
+  // W09 fix: empty state
+  if (engagement.stakeholders.length === 0) {
+    return /*#__PURE__*/React.createElement("div", {
+      className: "flex flex-col items-center justify-center py-20"
+    }, /*#__PURE__*/React.createElement("p", {
+      className: "text-lg font-semibold mb-2",
+      style: {
+        color: C.navy
+      }
+    }, "No Stakeholders Configured"), /*#__PURE__*/React.createElement("p", {
+      className: "text-sm",
+      style: {
+        color: C.s400
+      }
+    }, "Go to Setup to add stakeholders before scoring."));
+  }
+  const pillar = UPM_FRAMEWORK.find(p => p.id === activePillar);
+  const mod = pillar?.modules.find(m => m.id === activeModule);
+  const stk = validStk;
+  const stkResponses = engagement.responses[activeStakeholder] || {};
+  const updateField = (itemId, field, value) => {
+    const copy = JSON.parse(JSON.stringify(engagement));
+    if (!copy.responses[activeStakeholder]) copy.responses[activeStakeholder] = {};
+    if (!copy.responses[activeStakeholder][itemId]) copy.responses[activeStakeholder][itemId] = {};
+    copy.responses[activeStakeholder][itemId][field] = value;
+    onUpdate(copy);
+  };
+  const totalScored = Object.values(stkResponses).filter(r => r?.score).length;
+  const expectedItems = stk?.coverageFocus?.length > 0 ? ALL_ITEMS.filter(i => stk.coverageFocus.includes(i.pillarId)).length : 60;
+  const moduleProgress = mid => {
+    const items = UPM_FRAMEWORK.flatMap(p => p.modules).find(m => m.id === mid)?.items || [];
+    return items.filter(i => stkResponses[i.id]?.score).length;
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-6 h-full"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "w-56 shrink-0 space-y-1"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "mb-4"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-1.5",
+    style: {
+      color: C.s600
+    }
+  }, "Stakeholder"), /*#__PURE__*/React.createElement("select", {
+    value: activeStakeholder,
+    onChange: ev => setActiveStakeholder(ev.target.value),
+    className: "w-full px-3 py-2 rounded-lg border text-sm bg-white font-medium",
+    style: {
+      borderColor: C.s200
+    }
+  }, engagement.stakeholders.map(s => {
+    const scored = Object.values(engagement.responses[s.id] || {}).filter(r => r?.score).length;
+    const expected = s.coverageFocus?.length > 0 ? ALL_ITEMS.filter(i => s.coverageFocus.includes(i.pillarId)).length : 60;
+    return /*#__PURE__*/React.createElement("option", {
+      key: s.id,
+      value: s.id
+    }, s.name, " (", scored, "/", expected, ")");
+  })), stk && /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mt-1",
+    style: {
+      color: C.s400
+    }
+  }, stk.role, " | ", totalScored, "/", expectedItems, " scored")), UPM_FRAMEWORK.map(p => /*#__PURE__*/React.createElement("div", {
+    key: p.id
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      setActivePillar(p.id);
+      setActiveModule(p.modules[0].id);
+    },
+    className: `w-full text-left px-3 py-2 rounded-lg text-xs font-bold transition-all ${activePillar === p.id ? "text-white" : "hover:bg-slate-50"}`,
+    style: activePillar === p.id ? {
+      backgroundColor: p.color
+    } : {
+      color: C.s700
+    }
+  }, p.name), activePillar === p.id && p.modules.map(m => {
+    const prog = moduleProgress(m.id);
+    return /*#__PURE__*/React.createElement("button", {
+      key: m.id,
+      onClick: () => setActiveModule(m.id),
+      className: `w-full text-left pl-6 pr-3 py-1.5 text-xs transition-all ${activeModule === m.id ? "font-bold" : "font-normal"}`,
+      style: {
+        color: activeModule === m.id ? p.color : C.s500
+      }
+    }, m.name, " ", /*#__PURE__*/React.createElement("span", {
+      className: "opacity-60"
+    }, "(", prog, "/", m.items.length, ")"));
+  })))), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1 overflow-y-auto space-y-4 pb-8"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-2"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h2", {
+    className: "text-base font-bold",
+    style: {
+      color: C.navy
+    }
+  }, mod?.name), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, pillar?.name, " | ", mod?.items.length, " items")), /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-3"
+  }, /*#__PURE__*/React.createElement(ProgressBar, {
+    value: totalScored / expectedItems * 100,
+    color: totalScored >= expectedItems ? C.green : C.teal,
+    h: 8
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "text-xs font-medium whitespace-nowrap",
+    style: {
+      color: C.s500
+    }
+  }, totalScored, "/", expectedItems))), mod?.items.map(item => {
+    const r = stkResponses[item.id] || {};
+    const hasScore = !!r.score;
+    const otherScorers = engagement.stakeholders.filter(s => s.id !== activeStakeholder && engagement.responses[s.id]?.[item.id]?.score);
+    return /*#__PURE__*/React.createElement("div", {
+      key: item.id,
+      className: `bg-white rounded-xl border p-5 transition-all ${hasScore ? "border-green-200" : "border-slate-200"}`
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "flex items-start gap-3 mb-4"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "w-12 h-10 rounded-lg flex items-center justify-center text-xs font-bold text-white shrink-0",
+      style: {
+        backgroundColor: hasScore ? C.green : C.s300
+      }
+    }, item.id), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h4", {
+      className: "text-sm font-semibold",
+      style: {
+        color: C.navy
+      }
+    }, item.param), /*#__PURE__*/React.createElement("p", {
+      className: "text-xs leading-relaxed",
+      style: {
+        color: C.s400
+      }
+    }, item.desc), otherScorers.length > 0 && /*#__PURE__*/React.createElement("p", {
+      className: "text-xs mt-1",
+      style: {
+        color: C.teal
+      }
+    }, "Also scored by: ", otherScorers.map(s => s.name).join(", ")))), /*#__PURE__*/React.createElement("div", {
+      className: "grid grid-cols-3 gap-4"
+    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+      className: "block text-xs font-medium mb-1.5",
+      style: {
+        color: C.s500
+      }
+    }, "Maturity Score"), /*#__PURE__*/React.createElement("div", {
+      className: "flex gap-1"
+    }, [1, 2, 3, 4, 5].map(s => /*#__PURE__*/React.createElement("button", {
+      key: s,
+      onClick: () => updateField(item.id, "score", s),
+      className: `w-10 h-10 rounded-lg text-sm font-bold transition-all ${r.score === s ? "text-white shadow-md" : "hover:bg-slate-100"}`,
+      style: r.score === s ? {
+        backgroundColor: matColor(s)
+      } : {
+        color: C.s500,
+        border: `1px solid ${C.s200}`
+      }
+    }, s))), r.score && /*#__PURE__*/React.createElement("p", {
+      className: "text-xs mt-1",
+      style: {
+        color: C.s400
+      }
+    }, MATURITY_LABELS[r.score])), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+      className: "block text-xs font-medium mb-1.5",
+      style: {
+        color: C.s500
+      }
+    }, "Priority"), /*#__PURE__*/React.createElement(SegmentedControl, {
+      options: PRIORITY_OPTIONS,
+      value: r.priority,
+      onChange: v => updateField(item.id, "priority", v),
+      colors: [C.red, "#D97706", C.green]
+    })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+      className: "block text-xs font-medium mb-1.5",
+      style: {
+        color: C.s500
+      }
+    }, "Automation Level"), /*#__PURE__*/React.createElement(SegmentedControl, {
+      options: AUTOMATION_OPTIONS,
+      value: r.automation,
+      onChange: v => updateField(item.id, "automation", v),
+      colors: [C.s500, C.amber, C.teal]
+    })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+      className: "block text-xs font-medium mb-1.5",
+      style: {
+        color: C.s500
+      }
+    }, "Pain Severity"), /*#__PURE__*/React.createElement(SegmentedControl, {
+      options: PAIN_LEVELS,
+      value: r.pain,
+      onChange: v => updateField(item.id, "pain", v),
+      colors: [C.s300, C.tealLight, C.amberLight, C.orange, C.red]
+    })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+      className: "block text-xs font-medium mb-1.5",
+      style: {
+        color: C.s500
+      }
+    }, "Tool Used"), /*#__PURE__*/React.createElement("select", {
+      value: r.tool || "",
+      onChange: ev => updateField(item.id, "tool", ev.target.value),
+      className: "w-full px-2.5 py-2 rounded-lg border text-xs bg-white",
+      style: {
+        borderColor: C.s200
+      }
+    }, /*#__PURE__*/React.createElement("option", {
+      value: ""
+    }, "Select tool"), TOOL_OPTIONS.map(t => /*#__PURE__*/React.createElement("option", {
+      key: t
+    }, t))), r.tool === "Other" && /*#__PURE__*/React.createElement("input", {
+      value: r.toolOther || "",
+      onChange: ev => updateField(item.id, "toolOther", ev.target.value),
+      placeholder: "Specify tool",
+      className: "w-full mt-1 px-2.5 py-1.5 rounded border text-xs",
+      style: {
+        borderColor: C.s200
+      }
+    })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+      className: "block text-xs font-medium mb-1.5",
+      style: {
+        color: C.s500
+      }
+    }, "Evidence"), /*#__PURE__*/React.createElement("textarea", {
+      value: r.evidence || "",
+      onChange: ev => updateField(item.id, "evidence", ev.target.value),
+      rows: 2,
+      className: "w-full px-2.5 py-1.5 rounded-lg border text-xs resize-none",
+      style: {
+        borderColor: C.s200
+      },
+      placeholder: "Why this score?",
+      maxLength: 500
+    }))));
+  })));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   SCREEN: RESOLUTION CENTER
+   ═══════════════════════════════════════════════════════════════════ */
+function ResolutionView({
+  engagement,
+  onUpdate
+}) {
+  const [filter, setFilter] = useState("all");
+  const divergences = useMemo(() => detectDivergences(engagement), [engagement]);
+  const filtered = filter === "all" ? divergences : filter === "unresolved" ? divergences.filter(d => !d.resolved) : divergences.filter(d => d.resolved);
+  const unresolvedCount = divergences.filter(d => !d.resolved).length;
+  const resolve = (itemId, data) => {
+    const copy = JSON.parse(JSON.stringify(engagement));
+    copy.resolutions[itemId] = {
+      ...data,
+      autoResolved: false
+    };
+    onUpdate(copy);
+  };
+
+  // Auto-resolve single-scorer items
+  const autoResolveAll = () => {
+    const copy = JSON.parse(JSON.stringify(engagement));
+    ALL_ITEMS.forEach(item => {
+      if (copy.resolutions[item.id]) return;
+      const scorers = engagement.stakeholders.filter(s => engagement.responses[s.id]?.[item.id]?.score);
+      if (scorers.length === 1) {
+        const r = engagement.responses[scorers[0].id][item.id];
+        copy.resolutions[item.id] = {
+          resolvedScore: r.score,
+          resolvedPriority: r.priority,
+          resolvedAutomation: r.automation,
+          resolvedPain: r.pain,
+          resolvedTool: r.tool,
+          consultantNotes: "Auto-resolved (single scorer).",
+          autoResolved: true
+        };
+      } else if (scorers.length > 1) {
+        const isDivergent = divergences.find(d => d.itemId === item.id);
+        if (!isDivergent) {
+          const scores = scorers.map(s => engagement.responses[s.id][item.id].score);
+          const first = engagement.responses[scorers[0].id][item.id];
+          copy.resolutions[item.id] = {
+            resolvedScore: Math.round(avg(scores)),
+            resolvedPriority: first.priority,
+            resolvedAutomation: first.automation,
+            resolvedPain: first.pain,
+            resolvedTool: first.tool,
+            consultantNotes: "Auto-resolved (no divergence).",
+            autoResolved: true
+          };
+        }
+      }
+    });
+    onUpdate(copy);
+  };
+  const totalResolved = Object.keys(engagement.resolutions).length;
+  const totalScoredItems = ALL_ITEMS.filter(item => engagement.stakeholders.some(s => engagement.responses[s.id]?.[item.id]?.score)).length;
+  return /*#__PURE__*/React.createElement("div", {
+    className: "max-w-5xl"
+  }, /*#__PURE__*/React.createElement(SectionHeader, {
+    sub: `${divergences.length} divergences detected | ${unresolvedCount} require resolution`
+  }, "Resolution Center"), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-4 gap-4 mb-6"
+  }, /*#__PURE__*/React.createElement(StatCard, {
+    label: "Total Divergences",
+    value: divergences.length,
+    color: C.red
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "Resolved",
+    value: divergences.filter(d => d.resolved).length,
+    color: C.green
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "Unresolved",
+    value: unresolvedCount,
+    color: unresolvedCount > 0 ? C.red : C.green
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "Items Auto-Resolved",
+    value: totalResolved - divergences.filter(d => d.resolved).length,
+    sub: `of ${totalScoredItems} scored items`,
+    color: C.teal
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-4"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1"
+  }, [{
+    k: "all",
+    l: "All"
+  }, {
+    k: "unresolved",
+    l: "Unresolved"
+  }, {
+    k: "resolved",
+    l: "Resolved"
+  }].map(f => /*#__PURE__*/React.createElement("button", {
+    key: f.k,
+    onClick: () => setFilter(f.k),
+    className: `px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${filter === f.k ? "text-white" : "border"}`,
+    style: filter === f.k ? {
+      backgroundColor: C.navy
+    } : {
+      borderColor: C.s200,
+      color: C.s500
+    }
+  }, f.l, " (", f.k === "all" ? divergences.length : f.k === "unresolved" ? unresolvedCount : divergences.length - unresolvedCount, ")"))), /*#__PURE__*/React.createElement("button", {
+    onClick: autoResolveAll,
+    className: "px-3 py-1.5 rounded-lg text-xs font-medium text-white",
+    style: {
+      backgroundColor: C.teal
+    }
+  }, "Auto-resolve non-divergent items")), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-3"
+  }, filtered.map(div => /*#__PURE__*/React.createElement(DivergenceCard, {
+    key: div.itemId,
+    div: div,
+    engagement: engagement,
+    onResolve: resolve
+  })), filtered.length === 0 && /*#__PURE__*/React.createElement("div", {
+    className: "text-center py-12"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-sm",
+    style: {
+      color: C.s400
+    }
+  }, filter === "unresolved" ? "All divergences resolved." : "No divergences found."))));
+}
+function DivergenceCard({
+  div,
+  engagement,
+  onResolve
+}) {
+  const [expanded, setExpanded] = useState(!div.resolved);
+  const [form, setForm] = useState(engagement.resolutions[div.itemId] || {
+    resolvedScore: 0,
+    resolvedPriority: "",
+    resolvedAutomation: "",
+    resolvedPain: "",
+    resolvedTool: "",
+    consultantNotes: ""
+  });
+  return /*#__PURE__*/React.createElement("div", {
+    className: `bg-white rounded-xl border transition-all ${div.resolved ? "border-green-200" : "border-orange-200"}`
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: () => setExpanded(!expanded),
+    className: "w-full flex items-center gap-3 p-4 text-left"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "w-10 h-10 rounded-lg flex items-center justify-center text-xs font-bold text-white",
+    style: {
+      backgroundColor: div.resolved ? C.green : C.orange
+    }
+  }, div.itemId), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-sm font-semibold",
+    style: {
+      color: C.navy
+    }
+  }, div.item.param), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-2 mt-0.5"
+  }, /*#__PURE__*/React.createElement(Pill, {
+    label: div.item.pillarName,
+    color: div.item.pillarColor,
+    small: true
+  }), div.scoreGap && /*#__PURE__*/React.createElement(Pill, {
+    label: "Score Gap",
+    color: C.amber,
+    small: true
+  }), div.painConflict && /*#__PURE__*/React.createElement(Pill, {
+    label: "Pain Conflict",
+    color: C.red,
+    small: true
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-2 items-center"
+  }, div.scores.map((s, i) => /*#__PURE__*/React.createElement("div", {
+    key: i,
+    className: "w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-white",
+    style: {
+      backgroundColor: matColor(s.score)
+    }
+  }, s.score)), /*#__PURE__*/React.createElement(Pill, {
+    label: div.resolved ? "Resolved" : "Unresolved",
+    color: div.resolved ? C.green : C.red,
+    small: true
+  })), /*#__PURE__*/React.createElement("span", {
+    className: "text-lg",
+    style: {
+      color: C.s400
+    }
+  }, expanded ? "▼" : "▶")), expanded && /*#__PURE__*/React.createElement("div", {
+    className: "px-4 pb-4 border-t",
+    style: {
+      borderColor: C.s100
+    }
+  }, /*#__PURE__*/React.createElement("table", {
+    className: "w-full text-xs mt-3 mb-4"
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", {
+    style: {
+      color: C.s400
+    }
+  }, /*#__PURE__*/React.createElement("th", {
+    className: "text-left py-1.5 px-2"
+  }, "Stakeholder"), /*#__PURE__*/React.createElement("th", {
+    className: "px-2"
+  }, "Score"), /*#__PURE__*/React.createElement("th", {
+    className: "px-2"
+  }, "Priority"), /*#__PURE__*/React.createElement("th", {
+    className: "px-2"
+  }, "Pain"), /*#__PURE__*/React.createElement("th", {
+    className: "px-2"
+  }, "Tool"), /*#__PURE__*/React.createElement("th", {
+    className: "text-left px-2"
+  }, "Evidence"))), /*#__PURE__*/React.createElement("tbody", null, div.scores.map((s, i) => /*#__PURE__*/React.createElement("tr", {
+    key: i,
+    className: "border-t",
+    style: {
+      borderColor: C.s100
+    }
+  }, /*#__PURE__*/React.createElement("td", {
+    className: "py-2 px-2 font-medium",
+    style: {
+      color: C.navy
+    }
+  }, s.stakeholder.name, /*#__PURE__*/React.createElement("br", null), /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: C.s400
+    }
+  }, s.stakeholder.role)), /*#__PURE__*/React.createElement("td", {
+    className: "text-center px-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "inline-block w-7 h-7 rounded-full text-white text-xs font-bold leading-7",
+    style: {
+      backgroundColor: matColor(s.score)
+    }
+  }, s.score)), /*#__PURE__*/React.createElement("td", {
+    className: "text-center px-2"
+  }, s.priority), /*#__PURE__*/React.createElement("td", {
+    className: "text-center px-2"
+  }, /*#__PURE__*/React.createElement(Pill, {
+    label: s.pain,
+    color: PAIN_COLORS[s.pain],
+    small: true,
+    textColor: s.pain === "None" ? C.s600 : "#FFF"
+  })), /*#__PURE__*/React.createElement("td", {
+    className: "text-center px-2"
+  }, s.tool), /*#__PURE__*/React.createElement("td", {
+    className: "px-2",
+    style: {
+      color: C.s500,
+      maxWidth: 200
+    }
+  }, s.evidence))))), !div.resolved && /*#__PURE__*/React.createElement("div", {
+    className: "bg-slate-50 rounded-lg p-4"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-xs font-bold mb-3",
+    style: {
+      color: C.navy
+    }
+  }, "Consultant Resolution"), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-3 gap-3"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-1",
+    style: {
+      color: C.s500
+    }
+  }, "Resolved Score"), /*#__PURE__*/React.createElement(SegmentedControl, {
+    options: [1, 2, 3, 4, 5].map(n => ({
+      label: String(n),
+      value: n
+    })),
+    value: form.resolvedScore,
+    onChange: v => setForm({
+      ...form,
+      resolvedScore: v
+    }),
+    colors: [C.red, C.orange, C.amber, C.teal, C.green]
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-1",
+    style: {
+      color: C.s500
+    }
+  }, "Resolved Priority"), /*#__PURE__*/React.createElement(SegmentedControl, {
+    options: PRIORITY_OPTIONS,
+    value: form.resolvedPriority,
+    onChange: v => setForm({
+      ...form,
+      resolvedPriority: v
+    }),
+    colors: [C.red, "#D97706", C.green]
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-medium mb-1",
+    style: {
+      color: C.s500
+    }
+  }, "Resolved Pain"), /*#__PURE__*/React.createElement(SegmentedControl, {
+    options: PAIN_LEVELS,
+    value: form.resolvedPain,
+    onChange: v => setForm({
+      ...form,
+      resolvedPain: v
+    }),
+    colors: [C.s300, C.tealLight, C.amberLight, C.orange, C.red]
+  }))), /*#__PURE__*/React.createElement("div", {
+    className: "mt-3"
+  }, /*#__PURE__*/React.createElement("textarea", {
+    value: form.consultantNotes,
+    onChange: ev => setForm({
+      ...form,
+      consultantNotes: ev.target.value
+    }),
+    rows: 2,
+    placeholder: "Resolution rationale",
+    className: "w-full px-3 py-2 rounded-lg border text-xs resize-none",
+    style: {
+      borderColor: C.s200
+    }
+  })), /*#__PURE__*/React.createElement("button", {
+    onClick: () => onResolve(div.itemId, form),
+    disabled: !form.resolvedScore || !form.resolvedPriority || !form.resolvedPain,
+    className: "mt-2 px-4 py-2 rounded-lg text-xs font-medium text-white disabled:opacity-40",
+    style: {
+      backgroundColor: C.green
+    }
+  }, "Resolve")), div.resolved && engagement.resolutions[div.itemId] && /*#__PURE__*/React.createElement("div", {
+    className: "bg-green-50 rounded-lg p-3"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.green
+    }
+  }, "Resolved: Score ", engagement.resolutions[div.itemId].resolvedScore, " | ", engagement.resolutions[div.itemId].resolvedPriority, " priority | Pain: ", engagement.resolutions[div.itemId].resolvedPain), engagement.resolutions[div.itemId].consultantNotes && /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mt-1",
+    style: {
+      color: C.s500
+    }
+  }, engagement.resolutions[div.itemId].consultantNotes))));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   SCREEN: DIAGNOSTIC DASHBOARD
+   ═══════════════════════════════════════════════════════════════════ */
+function DashboardView({
+  engagement
+}) {
+  const resolved = useMemo(() => getResolvedScores(engagement), [engagement]);
+  const scored = ALL_ITEMS.filter(i => resolved[i.id]?.score);
+  const overallScore = avg(scored.map(i => resolved[i.id].score));
+  const totalScored = scored.length;
+  const pillarScores = UPM_FRAMEWORK.map(p => {
+    const items = scored.filter(i => i.pillarId === p.id);
+    return {
+      name: p.name,
+      color: p.color,
+      score: avg(items.map(i => resolved[i.id].score)),
+      count: items.length
+    };
+  });
+  const moduleScores = ALL_MODULES.map(m => {
+    const items = scored.filter(i => i.moduleId === m.id);
+    return {
+      ...m,
+      score: avg(items.map(i => resolved[i.id].score)),
+      count: items.length
+    };
+  }).sort((a, b) => a.score - b.score);
+
+  // Pain Heatmap data
+  const painHeatmap = ALL_MODULES.map(m => {
+    const items = ALL_ITEMS.filter(i => i.moduleId === m.id);
+    const counts = {};
+    PAIN_LEVELS.forEach(p => counts[p] = 0);
+    items.forEach(i => {
+      if (resolved[i.id]?.pain) counts[resolved[i.id].pain]++;
+    });
+    return {
+      module: m.name,
+      pillar: m.pillarName,
+      ...counts
+    };
+  });
+
+  // Maturity vs Priority scatter data
+  const scatterData = scored.map(item => {
+    const r = resolved[item.id];
+    return {
+      x: r.score,
+      y: r.priority === "High" ? 3 : r.priority === "Medium" ? 2 : 1,
+      z: PAIN_NUMERIC[r.pain] + 1,
+      name: item.param,
+      id: item.id,
+      pillar: item.pillarName,
+      color: item.pillarColor,
+      pain: r.pain,
+      priority: r.priority
+    };
+  });
+
+  // Tool fragmentation
+  const toolCounts = {};
+  scored.forEach(i => {
+    const t = resolved[i.id]?.tool;
+    if (t && t !== "None/No Tool") toolCounts[t] = (toolCounts[t] || 0) + 1;
+  });
+  const uniqueTools = Object.keys(toolCounts).length;
+  const fragIndex = totalScored > 0 ? Math.round(uniqueTools / totalScored * 100) : 0;
+  const toolByPillar = UPM_FRAMEWORK.map(p => {
+    const items = scored.filter(i => i.pillarId === p.id);
+    const tools = {};
+    items.forEach(i => {
+      const t = resolved[i.id]?.tool;
+      if (t && t !== "None/No Tool") tools[t] = (tools[t] || 0) + 1;
+    });
+    return {
+      pillar: p.name,
+      ...tools
+    };
+  });
+  const allToolNames = [...new Set(scored.map(i => resolved[i.id]?.tool).filter(t => t && t !== "None/No Tool"))];
+
+  // Coverage gaps
+  const coverageByModule = ALL_MODULES.map(m => {
+    const items = ALL_ITEMS.filter(i => i.moduleId === m.id);
+    const coverage = engagement.stakeholders.map(s => {
+      const scored = items.filter(i => engagement.responses[s.id]?.[i.id]?.score).length;
+      return {
+        stakeholder: s.name,
+        pct: Math.round(scored / items.length * 100)
+      };
+    });
+    const anyScored = items.some(i => engagement.stakeholders.some(s => engagement.responses[s.id]?.[i.id]?.score));
+    return {
+      module: m.name,
+      pillar: m.pillarName,
+      coverage,
+      isBlindSpot: !anyScored
+    };
+  });
+
+  // Divergence stats
+  const divergences = detectDivergences(engagement);
+  const divByPillar = {};
+  divergences.forEach(d => {
+    divByPillar[d.item.pillarName] = (divByPillar[d.item.pillarName] || 0) + 1;
+  });
+
+  // Automation profile
+  const autoProfile = {
+    Manual: 0,
+    "Semi-Automated": 0,
+    "Fully Automated": 0
+  };
+  scored.forEach(i => {
+    const a = resolved[i.id]?.automation;
+    if (a) autoProfile[a]++;
+  });
+  const radarData = pillarScores.map(p => ({
+    subject: p.name,
+    score: p.score,
+    fullMark: 5
+  }));
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement(SectionHeader, {
+    sub: "Internal diagnostic workbench. Do not share raw dashboard with client."
+  }, "Diagnostic Dashboard"), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-5 gap-3 mb-6"
+  }, /*#__PURE__*/React.createElement(StatCard, {
+    label: "Overall Maturity",
+    value: overallScore.toFixed(1),
+    sub: MATURITY_LABELS[Math.round(overallScore)] || "",
+    color: matColor(overallScore)
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "Items Scored",
+    value: totalScored,
+    sub: "of 60",
+    color: C.teal
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "Unique Tools",
+    value: uniqueTools,
+    sub: `Fragmentation: ${fragIndex}%`,
+    color: fragIndex > 30 ? C.red : C.amber
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "Divergences",
+    value: divergences.length,
+    sub: `${divergences.filter(d => !d.resolved).length} unresolved`,
+    color: C.orange
+  }), /*#__PURE__*/React.createElement(StatCard, {
+    label: "High Priority Items",
+    value: scored.filter(i => resolved[i.id]?.priority === "High").length,
+    color: C.red
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-2 gap-6 mb-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl border p-5",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold mb-1",
+    style: {
+      color: C.navy
+    }
+  }, "Pain Point Heatmap"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mb-3",
+    style: {
+      color: C.s400
+    }
+  }, "Modules with severe/blocking pain at low maturity need immediate intervention"), /*#__PURE__*/React.createElement("div", {
+    className: "overflow-x-auto"
+  }, /*#__PURE__*/React.createElement("table", {
+    className: "w-full text-xs"
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+    className: "text-left py-1 px-2",
+    style: {
+      color: C.s400
+    }
+  }, "Module"), PAIN_LEVELS.map(p => /*#__PURE__*/React.createElement("th", {
+    key: p,
+    className: "text-center py-1 px-2",
+    style: {
+      color: C.s400
+    }
+  }, p)))), /*#__PURE__*/React.createElement("tbody", null, painHeatmap.map(row => /*#__PURE__*/React.createElement("tr", {
+    key: row.module,
+    className: "border-t",
+    style: {
+      borderColor: C.s100
+    }
+  }, /*#__PURE__*/React.createElement("td", {
+    className: "py-1.5 px-2 font-medium",
+    style: {
+      color: C.s700
+    }
+  }, row.module), PAIN_LEVELS.map(p => {
+    const v = row[p];
+    const intensity = v === 0 ? 0 : v <= 1 ? 0.2 : v <= 2 ? 0.4 : v <= 3 ? 0.7 : 1;
+    const bg = p === "None" || p === "Minor" ? `rgba(14,165,233,${intensity})` : p === "Moderate" ? `rgba(245,158,11,${intensity})` : `rgba(228,0,43,${intensity})`;
+    return /*#__PURE__*/React.createElement("td", {
+      key: p,
+      className: "text-center py-1.5 px-2 font-bold",
+      style: {
+        backgroundColor: bg,
+        color: v > 0 ? "#FFF" : C.s300
+      }
+    }, v || "");
+  }))))))), /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl border p-5",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold mb-1",
+    style: {
+      color: C.navy
+    }
+  }, "Maturity vs. Priority Quadrant"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mb-3",
+    style: {
+      color: C.s400
+    }
+  }, "Top-left quadrant: highest-leverage improvement opportunities"), (() => {
+    const W = 400,
+      H = 240,
+      pad = {
+        t: 15,
+        r: 15,
+        b: 30,
+        l: 45
+      };
+    const pw = W - pad.l - pad.r,
+      ph = H - pad.t - pad.b;
+    const sx = v => pad.l + (v - 0.5) / 5 * pw,
+      sy = v => pad.t + ph - (v - 0.5) / 3 * ph;
+    return /*#__PURE__*/React.createElement("svg", {
+      viewBox: `0 0 ${W} ${H}`,
+      style: {
+        width: "100%",
+        height: 240
+      }
+    }, [1, 2, 3, 4, 5].map(v => /*#__PURE__*/React.createElement("line", {
+      key: `gx${v}`,
+      x1: sx(v),
+      x2: sx(v),
+      y1: pad.t,
+      y2: pad.t + ph,
+      stroke: C.s100,
+      strokeDasharray: "3 3"
+    })), [1, 2, 3].map(v => /*#__PURE__*/React.createElement("line", {
+      key: `gy${v}`,
+      x1: pad.l,
+      x2: pad.l + pw,
+      y1: sy(v),
+      y2: sy(v),
+      stroke: C.s100,
+      strokeDasharray: "3 3"
+    })), /*#__PURE__*/React.createElement("line", {
+      x1: pad.l,
+      x2: pad.l + pw,
+      y1: pad.t + ph,
+      y2: pad.t + ph,
+      stroke: C.s300
+    }), /*#__PURE__*/React.createElement("line", {
+      x1: pad.l,
+      x2: pad.l,
+      y1: pad.t,
+      y2: pad.t + ph,
+      stroke: C.s300
+    }), [1, 2, 3, 4, 5].map(v => /*#__PURE__*/React.createElement("text", {
+      key: `tx${v}`,
+      x: sx(v),
+      y: H - 8,
+      textAnchor: "middle",
+      fontSize: 10,
+      fill: C.s500
+    }, v)), [1, 2, 3].map(v => /*#__PURE__*/React.createElement("text", {
+      key: `ty${v}`,
+      x: pad.l - 8,
+      y: sy(v) + 3,
+      textAnchor: "end",
+      fontSize: 10,
+      fill: C.s500
+    }, v === 3 ? "High" : v === 2 ? "Med" : "Low")), /*#__PURE__*/React.createElement("text", {
+      x: pad.l + pw / 2,
+      y: H - 1,
+      textAnchor: "middle",
+      fontSize: 10,
+      fill: C.s400
+    }, "Maturity Score"), scatterData.map((d, i) => {
+      const r = Math.max(4, Math.min(12, d.z / 10));
+      return /*#__PURE__*/React.createElement("g", {
+        key: i
+      }, /*#__PURE__*/React.createElement("circle", {
+        cx: sx(d.x),
+        cy: sy(d.y),
+        r: r,
+        fill: d.color,
+        fillOpacity: 0.7,
+        stroke: d.color,
+        strokeWidth: 1
+      }), /*#__PURE__*/React.createElement("title", null, d.name, ": Score ", d.x, ", ", d.priority, ", Pain: ", d.pain));
+    }));
+  })(), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-2 gap-2 mt-2 text-xs"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-red-50 rounded p-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "font-bold",
+    style: {
+      color: C.red
+    }
+  }, "Critical Gaps:"), " ", scatterData.filter(d => d.x <= 2.5 && d.y >= 2.5).length, " items"), /*#__PURE__*/React.createElement("div", {
+    className: "bg-green-50 rounded p-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "font-bold",
+    style: {
+      color: C.green
+    }
+  }, "Strengths:"), " ", scatterData.filter(d => d.x >= 3.5 && d.y >= 2.5).length, " items"))), /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl border p-5",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold mb-1",
+    style: {
+      color: C.navy
+    }
+  }, "Tool Fragmentation Index: ", fragIndex, "%"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mb-3",
+    style: {
+      color: C.s400
+    }
+  }, uniqueTools, " unique tools across ", totalScored, " scored items"), (() => {
+    const barData = Object.entries(toolCounts).sort((a, b) => b[1] - a[1]).map(([t, c]) => ({
+      tool: t,
+      count: c
+    }));
+    const maxC = Math.max(...barData.map(d => d.count), 1);
+    const bH = 22,
+      gap = 4,
+      labW = 110,
+      barW = 250,
+      W = labW + barW + 30,
+      H = Math.max(80, barData.length * (bH + gap) + 30);
+    return /*#__PURE__*/React.createElement("svg", {
+      viewBox: `0 0 ${W} ${H}`,
+      style: {
+        width: "100%",
+        height: Math.min(200, H)
+      }
+    }, barData.map((d, i) => {
+      const y = i * (bH + gap) + 5,
+        w = maxC > 0 ? d.count / maxC * barW : 0;
+      return /*#__PURE__*/React.createElement("g", {
+        key: i
+      }, /*#__PURE__*/React.createElement("text", {
+        x: labW - 5,
+        y: y + bH / 2 + 3,
+        textAnchor: "end",
+        fontSize: 9,
+        fill: C.s600
+      }, d.tool.length > 16 ? d.tool.slice(0, 15) + "..." : d.tool), /*#__PURE__*/React.createElement("rect", {
+        x: labW,
+        y: y,
+        width: w,
+        height: bH,
+        rx: 4,
+        fill: C.teal
+      }), /*#__PURE__*/React.createElement("text", {
+        x: labW + w + 4,
+        y: y + bH / 2 + 3,
+        fontSize: 9,
+        fill: C.s500
+      }, d.count));
+    }));
+  })(), /*#__PURE__*/React.createElement("div", {
+    className: "mt-2"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Consolidation candidates (used by 1-2 items):"), /*#__PURE__*/React.createElement("div", {
+    className: "flex flex-wrap gap-1 mt-1"
+  }, Object.entries(toolCounts).filter(([, c]) => c <= 2).map(([t]) => /*#__PURE__*/React.createElement(Pill, {
+    key: t,
+    label: t,
+    color: C.s200,
+    textColor: C.s600,
+    small: true
+  }))))), /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl border p-5",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold mb-1",
+    style: {
+      color: C.navy
+    }
+  }, "Coverage Gap Analysis"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mb-3",
+    style: {
+      color: C.s400
+    }
+  }, "Modules with zero coverage represent organizational blind spots"), /*#__PURE__*/React.createElement("div", {
+    className: "overflow-x-auto"
+  }, /*#__PURE__*/React.createElement("table", {
+    className: "w-full text-xs"
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+    className: "text-left py-1 px-2",
+    style: {
+      color: C.s400
+    }
+  }, "Module"), engagement.stakeholders.map(s => /*#__PURE__*/React.createElement("th", {
+    key: s.id,
+    className: "text-center py-1 px-1",
+    style: {
+      color: C.s400
+    }
+  }, s.name.split(" ")[0])), /*#__PURE__*/React.createElement("th", {
+    className: "text-center px-2",
+    style: {
+      color: C.s400
+    }
+  }, "Total"))), /*#__PURE__*/React.createElement("tbody", null, coverageByModule.map(row => /*#__PURE__*/React.createElement("tr", {
+    key: row.module,
+    className: `border-t ${row.isBlindSpot ? "bg-red-50" : ""}`,
+    style: {
+      borderColor: C.s100
+    }
+  }, /*#__PURE__*/React.createElement("td", {
+    className: "py-1.5 px-2 font-medium",
+    style: {
+      color: row.isBlindSpot ? C.red : C.s700
+    }
+  }, row.module), row.coverage.map((c, i) => {
+    const bg = c.pct === 0 ? C.s100 : c.pct < 50 ? `rgba(245,158,11,0.2)` : c.pct < 100 ? `rgba(14,165,233,0.2)` : `rgba(45,106,79,0.2)`;
+    return /*#__PURE__*/React.createElement("td", {
+      key: i,
+      className: "text-center py-1.5 px-1 font-medium",
+      style: {
+        backgroundColor: bg,
+        color: c.pct === 0 ? C.s300 : C.s700
+      }
+    }, c.pct, "%");
+  }), /*#__PURE__*/React.createElement("td", {
+    className: "text-center py-1.5 px-2 font-bold",
+    style: {
+      color: C.s700
+    }
+  }, Math.round(avg(row.coverage.map(c => c.pct))), "%"))))))), /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl border p-5 relative",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "absolute top-2 right-2 px-2 py-0.5 rounded text-xs font-bold text-white",
+    style: {
+      backgroundColor: C.red
+    }
+  }, "INTERNAL ONLY"), /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold mb-1",
+    style: {
+      color: C.navy
+    }
+  }, "Stakeholder Divergence Map"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mb-3",
+    style: {
+      color: C.s400
+    }
+  }, "High divergence signals misalignment between leadership"), divergences.length > 0 ? /*#__PURE__*/React.createElement("div", {
+    className: "overflow-x-auto"
+  }, /*#__PURE__*/React.createElement("table", {
+    className: "w-full text-xs"
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+    className: "text-left py-1 px-2",
+    style: {
+      color: C.s400
+    }
+  }, "Item"), engagement.stakeholders.map(s => /*#__PURE__*/React.createElement("th", {
+    key: s.id,
+    className: "text-center py-1 px-2",
+    style: {
+      color: C.s400
+    }
+  }, s.name.split(" ")[0])), /*#__PURE__*/React.createElement("th", {
+    className: "text-center px-2",
+    style: {
+      color: C.s400
+    }
+  }, "Resolved"), /*#__PURE__*/React.createElement("th", {
+    className: "text-center px-2",
+    style: {
+      color: C.s400
+    }
+  }, "Gap"))), /*#__PURE__*/React.createElement("tbody", null, divergences.sort((a, b) => {
+    const gapA = Math.max(...a.scores.map(s => s.score)) - Math.min(...a.scores.map(s => s.score));
+    const gapB = Math.max(...b.scores.map(s => s.score)) - Math.min(...b.scores.map(s => s.score));
+    return gapB - gapA;
+  }).map(div => {
+    const gap = Math.max(...div.scores.map(s => s.score)) - Math.min(...div.scores.map(s => s.score));
+    return /*#__PURE__*/React.createElement("tr", {
+      key: div.itemId,
+      className: "border-t",
+      style: {
+        borderColor: C.s100
+      }
+    }, /*#__PURE__*/React.createElement("td", {
+      className: "py-1.5 px-2 font-medium",
+      style: {
+        color: C.navy
+      }
+    }, div.item.param), engagement.stakeholders.map(s => {
+      const resp = engagement.responses[s.id]?.[div.itemId];
+      return /*#__PURE__*/React.createElement("td", {
+        key: s.id,
+        className: "text-center py-1.5 px-2"
+      }, resp?.score ? /*#__PURE__*/React.createElement("span", {
+        className: "inline-block w-7 h-7 rounded-full text-white text-xs font-bold leading-7",
+        style: {
+          backgroundColor: matColor(resp.score)
+        }
+      }, resp.score) : /*#__PURE__*/React.createElement("span", {
+        style: {
+          color: C.s300
+        }
+      }, "--"));
+    }), /*#__PURE__*/React.createElement("td", {
+      className: "text-center py-1.5 px-2"
+    }, engagement.resolutions[div.itemId] ? /*#__PURE__*/React.createElement("span", {
+      className: "inline-block w-7 h-7 rounded-full text-white text-xs font-bold leading-7",
+      style: {
+        backgroundColor: matColor(engagement.resolutions[div.itemId].resolvedScore)
+      }
+    }, engagement.resolutions[div.itemId].resolvedScore) : /*#__PURE__*/React.createElement(Pill, {
+      label: "Pending",
+      color: C.orange,
+      small: true
+    })), /*#__PURE__*/React.createElement("td", {
+      className: "text-center py-1.5 px-2 font-bold",
+      style: {
+        color: gap >= 3 ? C.red : gap >= 2 ? C.orange : C.amber
+      }
+    }, gap));
+  })))) : /*#__PURE__*/React.createElement("p", {
+    className: "text-sm text-center py-8",
+    style: {
+      color: C.s400
+    }
+  }, "No divergences detected.")), /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl border p-5",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold mb-1",
+    style: {
+      color: C.navy
+    }
+  }, "Assessment Summary"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mb-3",
+    style: {
+      color: C.s400
+    }
+  }, "Current state baseline"), /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-6 mb-4"
+  }, /*#__PURE__*/React.createElement(ScoreBadge, {
+    score: overallScore,
+    size: "lg"
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1"
+  }, (() => {
+    const cx = 90,
+      cy = 85,
+      R = 65,
+      n = radarData.length;
+    if (!n) return null;
+    const rings = [1, 2, 3, 4, 5];
+    const angle = i => Math.PI * 2 * i / n - Math.PI / 2;
+    const px = (i, v) => cx + Math.cos(angle(i)) * (v / 5) * R;
+    const py = (i, v) => cy + Math.sin(angle(i)) * (v / 5) * R;
+    const pts = radarData.map((d, i) => `${px(i, d.score)},${py(i, d.score)}`).join(" ");
+    return /*#__PURE__*/React.createElement("svg", {
+      viewBox: "0 0 180 170",
+      style: {
+        width: "100%",
+        height: 160
+      }
+    }, rings.map(r => /*#__PURE__*/React.createElement("polygon", {
+      key: r,
+      points: Array.from({
+        length: n
+      }, (_, i) => `${px(i, r)},${py(i, r)}`).join(" "),
+      fill: "none",
+      stroke: C.s200,
+      strokeWidth: 0.5
+    })), radarData.map((_, i) => /*#__PURE__*/React.createElement("line", {
+      key: i,
+      x1: cx,
+      y1: cy,
+      x2: px(i, 5),
+      y2: py(i, 5),
+      stroke: C.s200,
+      strokeWidth: 0.5
+    })), /*#__PURE__*/React.createElement("polygon", {
+      points: pts,
+      fill: C.red,
+      fillOpacity: 0.15,
+      stroke: C.red,
+      strokeWidth: 2
+    }), radarData.map((d, i) => {
+      const lx = px(i, 5.8),
+        ly = py(i, 5.8);
+      const anchor = lx < cx - 10 ? "end" : lx > cx + 10 ? "start" : "middle";
+      return /*#__PURE__*/React.createElement("text", {
+        key: i,
+        x: lx,
+        y: ly + 3,
+        textAnchor: anchor,
+        fontSize: 8,
+        fill: C.s600
+      }, d.subject);
+    }), rings.filter(r => r % 2 === 1).map(r => /*#__PURE__*/React.createElement("text", {
+      key: r,
+      x: cx + 3,
+      y: cy - r / 5 * R + 3,
+      fontSize: 7,
+      fill: C.s400
+    }, r)));
+  })())), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-3 gap-2 text-xs"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-slate-50 rounded p-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: C.s400
+    }
+  }, "Structure:"), " ", /*#__PURE__*/React.createElement("span", {
+    className: "font-medium"
+  }, engagement.orgContext.structure)), /*#__PURE__*/React.createElement("div", {
+    className: "bg-slate-50 rounded p-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: C.s400
+    }
+  }, "Governance:"), " ", /*#__PURE__*/React.createElement("span", {
+    className: "font-medium"
+  }, engagement.orgContext.governanceMaturity)), /*#__PURE__*/React.createElement("div", {
+    className: "bg-slate-50 rounded p-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: C.s400
+    }
+  }, "Portfolio:"), " ", /*#__PURE__*/React.createElement("span", {
+    className: "font-medium"
+  }, engagement.orgContext.portfolioSize, " projects")), Object.entries(autoProfile).map(([k, v]) => /*#__PURE__*/React.createElement("div", {
+    key: k,
+    className: "bg-slate-50 rounded p-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      color: C.s400
+    }
+  }, k, ":"), " ", /*#__PURE__*/React.createElement("span", {
+    className: "font-medium"
+  }, v, " items")))))));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   SCREEN: IMPROVEMENT ROADMAP
+   ═══════════════════════════════════════════════════════════════════ */
+function RoadmapView({
+  engagement,
+  onUpdate
+}) {
+  const resolved = useMemo(() => getResolvedScores(engagement), [engagement]);
+  const roadmap = engagement.roadmap && Object.keys(engagement.roadmap).length > 0 ? engagement.roadmap : autoSuggestRoadmap(resolved);
+
+  // Sync roadmap to engagement if auto-generated (runs once when roadmap is empty)
+  const needsInit = !engagement.roadmap || Object.keys(engagement.roadmap).length === 0;
+  useEffect(() => {
+    if (needsInit) {
+      const copy = JSON.parse(JSON.stringify(engagement));
+      copy.roadmap = autoSuggestRoadmap(resolved);
+      onUpdate(copy);
+    }
+  }, [needsInit]);
+  const moveItem = (itemId, newPhase) => {
+    const copy = JSON.parse(JSON.stringify(engagement));
+    if (!copy.roadmap[itemId]) copy.roadmap[itemId] = roadmap[itemId];
+    copy.roadmap[itemId].phase = newPhase;
+    copy.roadmap[itemId].isManualOverride = true;
+    onUpdate(copy);
+  };
+  const updateTarget = (itemId, target) => {
+    const copy = JSON.parse(JSON.stringify(engagement));
+    if (!copy.roadmap[itemId]) copy.roadmap[itemId] = roadmap[itemId];
+    copy.roadmap[itemId].targetMaturity = target;
+    onUpdate(copy);
+  };
+  const resetRoadmap = () => {
+    const copy = JSON.parse(JSON.stringify(engagement));
+    copy.roadmap = autoSuggestRoadmap(resolved);
+    onUpdate(copy);
+  };
+  const phases = [{
+    n: 1,
+    label: "Phase 1: Immediate",
+    sub: "0-3 months",
+    color: C.red
+  }, {
+    n: 2,
+    label: "Phase 2: Near-term",
+    sub: "3-6 months",
+    color: C.amber
+  }, {
+    n: 3,
+    label: "Phase 3: Optimize",
+    sub: "6-12 months",
+    color: C.green
+  }];
+  const rm = engagement.roadmap && Object.keys(engagement.roadmap).length > 0 ? engagement.roadmap : roadmap;
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-4"
+  }, /*#__PURE__*/React.createElement(SectionHeader, {
+    sub: "Drag items between phases to override auto-suggestions"
+  }, "Improvement Roadmap"), /*#__PURE__*/React.createElement("button", {
+    onClick: resetRoadmap,
+    className: "px-3 py-1.5 rounded-lg text-xs font-medium border hover:bg-slate-50 transition-colors",
+    style: {
+      borderColor: C.s200,
+      color: C.s500
+    }
+  }, "Reset to auto-suggested")), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-3 gap-4 mb-4"
+  }, phases.map(ph => {
+    const items = ALL_ITEMS.filter(i => rm[i.id]?.phase === ph.n);
+    const effort = items.reduce((sum, i) => {
+      const target = rm[i.id]?.targetMaturity || 3;
+      const current = resolved[i.id]?.score || 1;
+      return sum + Math.max(0, target - current);
+    }, 0);
+    return /*#__PURE__*/React.createElement(StatCard, {
+      key: ph.n,
+      label: ph.label,
+      value: `${items.length} items`,
+      sub: `${effort} improvement points | ${ph.sub}`,
+      color: ph.color
+    });
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-3 gap-4"
+  }, phases.map(ph => {
+    const items = ALL_ITEMS.filter(i => rm[i.id]?.phase === ph.n);
+    return /*#__PURE__*/React.createElement("div", {
+      key: ph.n,
+      className: "rounded-xl border",
+      style: {
+        borderColor: C.s200
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "px-4 py-3 rounded-t-xl text-white font-bold text-sm",
+      style: {
+        backgroundColor: ph.color
+      }
+    }, ph.label, " ", /*#__PURE__*/React.createElement("span", {
+      className: "opacity-70 font-normal text-xs"
+    }, "(", ph.sub, ")")), /*#__PURE__*/React.createElement("div", {
+      className: "p-2 space-y-2 min-h-[200px] max-h-[600px] overflow-y-auto bg-slate-50"
+    }, items.map(item => {
+      const r = resolved[item.id];
+      const rd = rm[item.id];
+      if (!r) return null;
+      return /*#__PURE__*/React.createElement("div", {
+        key: item.id,
+        className: `bg-white rounded-lg border p-3 ${rd?.isManualOverride ? "border-purple-300" : "border-slate-200"}`
+      }, /*#__PURE__*/React.createElement("div", {
+        className: "flex items-start gap-2 mb-2"
+      }, /*#__PURE__*/React.createElement("div", {
+        className: "w-7 h-7 rounded flex items-center justify-center text-xs font-bold text-white shrink-0",
+        style: {
+          backgroundColor: item.pillarColor
+        }
+      }, r.score), /*#__PURE__*/React.createElement("div", {
+        className: "flex-1 min-w-0"
+      }, /*#__PURE__*/React.createElement("p", {
+        className: "text-xs font-semibold truncate",
+        style: {
+          color: C.navy
+        }
+      }, item.param), /*#__PURE__*/React.createElement("p", {
+        className: "text-xs",
+        style: {
+          color: C.s400
+        }
+      }, item.moduleName)), rd?.isManualOverride && /*#__PURE__*/React.createElement("span", {
+        className: "text-xs px-1.5 py-0.5 rounded bg-purple-100 text-purple-600"
+      }, "Manual")), /*#__PURE__*/React.createElement("div", {
+        className: "flex items-center gap-2"
+      }, /*#__PURE__*/React.createElement(Pill, {
+        label: r.pain,
+        color: PAIN_COLORS[r.pain],
+        small: true,
+        textColor: r.pain === "None" ? C.s600 : "#FFF"
+      }), /*#__PURE__*/React.createElement(Pill, {
+        label: r.priority,
+        color: r.priority === "High" ? C.red : r.priority === "Medium" ? "#D97706" : C.green,
+        small: true
+      }), /*#__PURE__*/React.createElement("div", {
+        className: "flex-1"
+      }), /*#__PURE__*/React.createElement("span", {
+        className: "text-xs",
+        style: {
+          color: C.s400
+        }
+      }, "Target:"), /*#__PURE__*/React.createElement("select", {
+        value: rd?.targetMaturity || (r.score < 5 ? r.score + 1 : 5),
+        onChange: ev => updateTarget(item.id, Number(ev.target.value)),
+        className: "px-1.5 py-0.5 rounded border text-xs bg-white",
+        style: {
+          borderColor: C.s200
+        }
+      }, r.score >= 5 ? /*#__PURE__*/React.createElement("option", {
+        value: 5
+      }, "5 (Maintain)") : [r.score + 1, r.score + 2, r.score + 3, r.score + 4, 5].filter(n => n >= 2 && n <= 5).map(n => /*#__PURE__*/React.createElement("option", {
+        key: n,
+        value: n
+      }, n)))), /*#__PURE__*/React.createElement("div", {
+        className: "flex gap-1 mt-2"
+      }, phases.filter(p => p.n !== ph.n).map(p => /*#__PURE__*/React.createElement("button", {
+        key: p.n,
+        onClick: () => moveItem(item.id, p.n),
+        className: "px-2 py-1 rounded text-xs font-medium border hover:opacity-80 transition-opacity",
+        style: {
+          borderColor: p.color,
+          color: p.color
+        }
+      }, "Move to P", p.n))));
+    }), items.length === 0 && /*#__PURE__*/React.createElement("p", {
+      className: "text-xs text-center py-8",
+      style: {
+        color: C.s400
+      }
+    }, "No items in this phase")));
+  })));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   SCREEN: EXPORT CENTER
+   ═══════════════════════════════════════════════════════════════════ */
+function ExportView({
+  engagement
+}) {
+  const resolved = useMemo(() => getResolvedScores(engagement), [engagement]);
+  const rm = engagement.roadmap || {};
+  const divergences = useMemo(() => detectDivergences(engagement), [engagement]);
+  const [exporting, setExporting] = useState(false);
+  const [confidential, setConfidential] = useState(true);
+
+  // Shared computed data
+  const overallScore = avg(ALL_ITEMS.filter(i => resolved[i.id]).map(i => resolved[i.id].score));
+  const totalScored = ALL_ITEMS.filter(i => resolved[i.id]).length;
+  const pillarScores = UPM_FRAMEWORK.map(p => ({
+    pillar: p.name,
+    score: avg(ALL_ITEMS.filter(i => i.pillarId === p.id && resolved[i.id]).map(i => resolved[i.id].score))
+  }));
+  const toolMap = {};
+  ALL_ITEMS.forEach(i => {
+    if (resolved[i.id]?.tool) {
+      toolMap[resolved[i.id].tool] = (toolMap[resolved[i.id].tool] || 0) + 1;
+    }
+  });
+  const uniqueTools = Object.keys(toolMap).length;
+  const highPri = ALL_ITEMS.filter(i => resolved[i.id]?.priority === "High");
+  const criticalGaps = ALL_ITEMS.filter(i => resolved[i.id]?.score <= 2 && resolved[i.id]?.priority === "High");
+  const painByModule = ALL_MODULES.map(m => ({
+    module: m.name,
+    pillar: m.pillarName,
+    blocking: 0,
+    severe: 0,
+    moderate: 0,
+    minor: 0,
+    none: 0
+  }));
+  ALL_ITEMS.forEach(i => {
+    const r = resolved[i.id];
+    if (r?.pain) {
+      const pm = painByModule.find(m => m.module === i.moduleName);
+      if (pm) pm[r.pain.toLowerCase()]++;
+    }
+  });
+  const exportExcel = async () => {
+    setExporting(true);
+    const XLSX = await getXLSX();
+    if (!XLSX) {
+      const esc = v => {
+        const s = String(v == null ? "" : v);
+        return s.includes(",") || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const headers = ["Item ID", "Parameter", "Module", "Pillar", "Score", "Priority", "Automation", "Pain", "Tool"];
+      const rows = ALL_ITEMS.map(i => {
+        const r = resolved[i.id];
+        return r ? [i.id, i.param, i.moduleName, i.pillarName, r.score, r.priority, r.automation, r.pain, r.tool].map(esc).join(",") : [i.id, i.param, i.moduleName, i.pillarName, "", "", "", "", ""].map(esc).join(",");
+      });
+      const csv = [headers.join(","), ...rows].join("\n");
+      const blob = new Blob([csv], {
+        type: "text/csv"
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `UPM_Assessment_${engagement.clientName.replace(/\s/g, "_")}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setExporting(false);
+      return;
+    }
+    try {
+      const wb = XLSX.utils.book_new();
+      const confLabel = confidential ? "CONFIDENTIAL" : "";
+      // Tab 1: Cover
+      const coverData = [["UPM Assessment Report"], [confLabel], [""], ["Client:", engagement.clientName], ["Industry:", engagement.industry], ["Date:", engagement.date], ["Lead:", engagement.engagementLead], ["Region:", engagement.region], [""], ["Framework:", "UPM Maturity (60 items)"], ["Stakeholders:", engagement.stakeholders.length], [""], ["Prepared by:", "TechM Consulting"]];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(coverData), "Cover");
+      // Tab 2: Executive Summary
+      const execData = [["Executive Summary"], [confLabel], [""], ["Overall Maturity Score:", overallScore.toFixed(1), "out of 5.0"], ["Maturity Level:", MATURITY_LABELS[Math.round(overallScore)] || ""], ["Items Assessed:", `${totalScored} of 60`], ["Unique Tools:", uniqueTools], ["High Priority Items:", highPri.length], ["Unresolved Divergences:", divergences.filter(d => !d.resolved).length], [""], ["Pillar Scores:"], ...pillarScores.map(p => ["", p.pillar, p.score.toFixed(1), MATURITY_LABELS[Math.round(p.score)] || ""]), [""], ["Critical Gaps (Score <= 2, High Priority):"], ...criticalGaps.map(i => ["", i.id, i.param, i.moduleName, resolved[i.id]?.score, resolved[i.id]?.pain])];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(execData), "Executive Summary");
+      // Tab 3: Assessment Data
+      const headers = ["Item ID", "Parameter", "Module", "Pillar", "Score", "Maturity Level", "Priority", "Automation", "Pain", "Tool", "Evidence"];
+      const rows = ALL_ITEMS.map(i => {
+        const r = resolved[i.id];
+        const evid = engagement.stakeholders.map(s => engagement.responses[s.id]?.[i.id]?.evidence).filter(Boolean)[0] || "";
+        return r ? [i.id, i.param, i.moduleName, i.pillarName, r.score, MATURITY_LABELS[r.score] || "", r.priority, r.automation, r.pain, r.tool, evid] : [i.id, i.param, i.moduleName, i.pillarName, "", "", "", "", "", "", ""];
+      });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([headers, ...rows]), "Assessment Data");
+      // Tab 4: Org Context
+      const orgData = [["Organizational Context"], [""], ["Structure:", engagement.orgContext.structure], ["Waterfall %:", engagement.orgContext.methodology.waterfall], ["Agile %:", engagement.orgContext.methodology.agile], ["Hybrid %:", engagement.orgContext.methodology.hybrid], ["Portfolio Size:", engagement.orgContext.portfolioSize], ["Governance Maturity:", engagement.orgContext.governanceMaturity], [""], ["Current Tools:", engagement.orgContext.currentTools.join(", ")], [""], ["Integration Gaps:", engagement.orgContext.integrationGaps.join("; ")]];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(orgData), "Org Context");
+      // Tab 5: Roadmap
+      const rmHeaders = ["Item ID", "Parameter", "Module", "Pillar", "Current Score", "Target Score", "Phase", "Phase Label", "Priority", "Pain", "Manual Override"];
+      const rmRows = ALL_ITEMS.filter(i => rm[i.id]).map(i => {
+        const r = resolved[i.id];
+        const rd = rm[i.id];
+        return [i.id, i.param, i.moduleName, i.pillarName, r?.score, rd.targetMaturity, rd.phase, rd.phase === 1 ? "Quick Wins (0-3mo)" : rd.phase === 2 ? "Medium Term (3-6mo)" : "Strategic (6-12mo)", r?.priority, r?.pain, rd.isManualOverride ? "Yes" : "No"];
+      });
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([rmHeaders, ...rmRows]), "Roadmap");
+      // Tab 6: Stakeholder Responses (INTERNAL)
+      const srHeaders = ["Stakeholder", "Role", "Department", "Seniority", "Item ID", "Parameter", "Module", "Score", "Priority", "Automation", "Pain", "Tool", "Evidence"];
+      const srRows = [];
+      engagement.stakeholders.forEach(s => {
+        Object.entries(engagement.responses[s.id] || {}).forEach(([itemId, r]) => {
+          const item = ALL_ITEMS.find(i => i.id === itemId);
+          if (item && r.score) srRows.push([s.name, s.role, s.department, s.seniority, itemId, item.param, item.moduleName, r.score, r.priority, r.automation, r.pain, r.tool, r.evidence]);
+        });
+      });
+      const srWs = XLSX.utils.aoa_to_sheet([["INTERNAL - DO NOT SHARE WITH CLIENT"], srHeaders, ...srRows]);
+      XLSX.utils.book_append_sheet(wb, srWs, "Stakeholder Responses");
+      // Tab 7: Reference
+      const refData = [["Reference Data"], [""], ["Maturity Scale:"], ["Score", "Label", "Description"], ["1", "No Capability", "No formal process or tool support"], ["2", "Manual/Basic", "Ad-hoc processes, spreadsheet-driven"], ["3", "Standardized", "Defined processes, basic tool support"], ["4", "Automated/Measured", "Automated workflows, metrics-driven"], ["5", "AI-Augmented", "AI-assisted, predictive, continuously optimized"], [""], ["Pain Severity Scale:"], ["Level", "Description"], ["None", "No impact on operations"], ["Minor", "Occasional friction, workarounds exist"], ["Moderate", "Regular impact, manual effort required"], ["Severe", "Significant operational disruption"], ["Blocking", "Prevents delivery or decision-making"], [""], ["Framework Structure:"], ["Pillar", "Modules", "Items"], ...UPM_FRAMEWORK.map(p => [p.name, p.modules.map(m => m.name).join(", "), p.modules.reduce((a, m) => a + m.items.length, 0)]), [""], ["Assessment Methodology:"], ["Multi-stakeholder scoring with divergence detection."], ["Divergence threshold: score gap >= 2 or pain conflict (Blocking vs None/Minor)."], ["Resolution: consultant-mediated reconciliation of conflicting assessments."]];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(refData), "Reference");
+      XLSX.writeFile(wb, `UPM_Assessment_${engagement.clientName.replace(/\s/g, "_")}_${engagement.date}.xlsx`);
+    } catch (e) {
+      console.error("Excel export error:", e);
+    }
+    setExporting(false);
+  };
+  const exportJSON = type => {
+    const confLabel = confidential ? "CONFIDENTIAL" : "";
+    const data = type === "pptx" ? {
+      format: "PowerPoint Structure",
+      classification: confLabel,
+      slides: [{
+        type: "title",
+        slideNum: 1,
+        title: `UPM Maturity Assessment: ${engagement.clientName}`,
+        subtitle: `${engagement.industry} | ${engagement.date} | TechM Consulting`,
+        classification: confLabel
+      }, {
+        type: "agenda",
+        slideNum: 2,
+        items: ["Executive Summary", "Assessment Methodology", "Pillar Maturity Overview", "Module-Level Detail", "Pain Point Heatmap", "Maturity-Priority Quadrant", "Critical Gaps", "Tool Landscape", "Improvement Roadmap (3 phases)", "Recommended Next Steps", "Appendices"]
+      }, {
+        type: "exec_summary",
+        slideNum: 3,
+        overallScore: overallScore.toFixed(1),
+        maturityLevel: MATURITY_LABELS[Math.round(overallScore)] || "",
+        totalScored,
+        pillarScores: pillarScores.map(p => ({
+          ...p,
+          score: p.score.toFixed(1)
+        })),
+        highPriorityCount: highPri.length,
+        criticalGapCount: criticalGaps.length,
+        unresolvedDivergences: divergences.filter(d => !d.resolved).length
+      }, {
+        type: "methodology",
+        slideNum: 4,
+        framework: "UPM Maturity (6 Pillars, 13 Modules, 60 Items)",
+        stakeholders: engagement.stakeholders.map(s => ({
+          name: s.name,
+          role: s.role,
+          department: s.department,
+          itemsScored: Object.values(engagement.responses[s.id] || {}).filter(r => r?.score).length
+        })),
+        scoringScale: MATURITY_LABELS,
+        divergenceThreshold: "Score gap >= 2 or pain conflict (Blocking vs None/Minor)"
+      }, ...UPM_FRAMEWORK.map((p, idx) => ({
+        type: "pillar_detail",
+        slideNum: 5 + idx,
+        pillar: p.name,
+        pillarScore: avg(ALL_ITEMS.filter(i => i.pillarId === p.id && resolved[i.id]).map(i => resolved[i.id].score)).toFixed(1),
+        modules: p.modules.map(m => ({
+          name: m.name,
+          avgScore: avg(m.items.filter(i => resolved[i.id]).map(i => resolved[i.id].score)).toFixed(1),
+          items: m.items.map(i => ({
+            id: i.id,
+            param: i.param,
+            score: resolved[i.id]?.score,
+            priority: resolved[i.id]?.priority,
+            pain: resolved[i.id]?.pain,
+            automation: resolved[i.id]?.automation
+          }))
+        }))
+      })), {
+        type: "pain_heatmap",
+        slideNum: 11,
+        data: painByModule
+      }, {
+        type: "maturity_priority_quadrant",
+        slideNum: 12,
+        items: ALL_ITEMS.filter(i => resolved[i.id]).map(i => ({
+          id: i.id,
+          param: i.param,
+          module: i.moduleName,
+          pillar: i.pillarName,
+          score: resolved[i.id].score,
+          priority: resolved[i.id].priority,
+          pain: resolved[i.id].pain
+        }))
+      }, {
+        type: "critical_gaps",
+        slideNum: 13,
+        items: criticalGaps.map(i => ({
+          id: i.id,
+          param: i.param,
+          module: i.moduleName,
+          score: resolved[i.id]?.score,
+          pain: resolved[i.id]?.pain,
+          priority: resolved[i.id]?.priority
+        }))
+      }, {
+        type: "tool_landscape",
+        slideNum: 14,
+        toolDistribution: toolMap,
+        uniqueToolCount: uniqueTools,
+        fragmentationIndex: totalScored > 0 ? Math.round(uniqueTools / totalScored * 100) : 0,
+        consolidationCandidates: Object.entries(toolMap).filter(([, v]) => v <= 2).map(([k]) => k)
+      }, {
+        type: "roadmap_phase1",
+        slideNum: 15,
+        label: "Quick Wins (0-3 months)",
+        items: ALL_ITEMS.filter(i => rm[i.id]?.phase === 1).map(i => ({
+          id: i.id,
+          param: i.param,
+          module: i.moduleName,
+          current: resolved[i.id]?.score,
+          target: rm[i.id]?.targetMaturity,
+          pain: resolved[i.id]?.pain
+        }))
+      }, {
+        type: "roadmap_phase2",
+        slideNum: 16,
+        label: "Medium Term (3-6 months)",
+        items: ALL_ITEMS.filter(i => rm[i.id]?.phase === 2).map(i => ({
+          id: i.id,
+          param: i.param,
+          module: i.moduleName,
+          current: resolved[i.id]?.score,
+          target: rm[i.id]?.targetMaturity,
+          pain: resolved[i.id]?.pain
+        }))
+      }, {
+        type: "roadmap_phase3",
+        slideNum: 17,
+        label: "Strategic (6-12 months)",
+        items: ALL_ITEMS.filter(i => rm[i.id]?.phase === 3).map(i => ({
+          id: i.id,
+          param: i.param,
+          module: i.moduleName,
+          current: resolved[i.id]?.score,
+          target: rm[i.id]?.targetMaturity,
+          pain: resolved[i.id]?.pain
+        }))
+      }, {
+        type: "next_steps",
+        slideNum: 18,
+        content: "[Consultant to customize per engagement]"
+      }, {
+        type: "appendix_framework",
+        slideNum: 19,
+        title: "Appendix A: UPM Framework Reference",
+        pillars: UPM_FRAMEWORK.map(p => ({
+          name: p.name,
+          modules: p.modules.map(m => ({
+            name: m.name,
+            itemCount: m.items.length,
+            items: m.items.map(i => i.param)
+          }))
+        }))
+      }, {
+        type: "appendix_methodology",
+        slideNum: 20,
+        title: "Appendix B: Scoring Methodology",
+        maturityScale: MATURITY_LABELS,
+        painScale: PAIN_NUMERIC,
+        divergenceRules: "Score gap >= 2 between any two stakeholders, or pain conflict where one scores Blocking and another scores None or Minor."
+      }]
+    } : {
+      format: "Word Document Structure",
+      classification: confLabel,
+      sections: [{
+        heading: "Cover Page",
+        type: "cover",
+        client: engagement.clientName,
+        industry: engagement.industry,
+        date: engagement.date,
+        lead: engagement.engagementLead,
+        region: engagement.region,
+        classification: confLabel,
+        preparedBy: "TechM Consulting"
+      }, {
+        heading: "Table of Contents",
+        type: "toc",
+        entries: ["Executive Summary", "Assessment Methodology", "Organizational Context", "Findings by Pillar (6 sections)", "Cross-cutting Analysis", "Improvement Roadmap", "Engagement Scope", "Appendix A: Framework Reference", "Appendix B: Scoring Methodology", "Appendix C: Stakeholder Roster"]
+      }, {
+        heading: "Executive Summary",
+        type: "exec_summary",
+        overallScore: overallScore.toFixed(1),
+        maturityLevel: MATURITY_LABELS[Math.round(overallScore)] || "",
+        totalScored,
+        pillarScores: pillarScores.map(p => ({
+          ...p,
+          score: p.score.toFixed(1)
+        })),
+        criticalGapCount: criticalGaps.length,
+        highPriorityCount: highPri.length,
+        topFindings: criticalGaps.slice(0, 5).map(i => ({
+          param: i.param,
+          module: i.moduleName,
+          score: resolved[i.id]?.score,
+          pain: resolved[i.id]?.pain
+        }))
+      }, {
+        heading: "Assessment Methodology",
+        type: "methodology",
+        framework: "UPM Maturity Framework (6 Pillars, 13 Modules, 60 Items)",
+        stakeholderCount: engagement.stakeholders.length,
+        scoringScale: MATURITY_LABELS,
+        divergenceThreshold: "Score gap >= 2 or pain conflict",
+        resolutionProcess: "Consultant-mediated reconciliation with documented rationale"
+      }, {
+        heading: "Organizational Context",
+        type: "org_context",
+        data: engagement.orgContext
+      }, ...UPM_FRAMEWORK.map(p => ({
+        heading: `Findings: ${p.name}`,
+        type: "pillar_findings",
+        pillar: p.name,
+        pillarScore: avg(ALL_ITEMS.filter(i => i.pillarId === p.id && resolved[i.id]).map(i => resolved[i.id].score)).toFixed(1),
+        modules: p.modules.map(m => ({
+          name: m.name,
+          avgScore: avg(m.items.filter(i => resolved[i.id]).map(i => resolved[i.id].score)).toFixed(1),
+          items: m.items.map(i => ({
+            param: i.param,
+            ...resolved[i.id]
+          }))
+        }))
+      })), {
+        heading: "Cross-cutting Analysis",
+        type: "cross_cutting",
+        painHeatmap: painByModule,
+        toolFragmentation: {
+          uniqueTools,
+          fragmentationIndex: totalScored > 0 ? Math.round(uniqueTools / totalScored * 100) : 0,
+          toolDistribution: toolMap
+        },
+        divergenceSummary: {
+          total: divergences.length,
+          resolved: divergences.filter(d => d.resolved).length,
+          unresolved: divergences.filter(d => !d.resolved).length
+        }
+      }, {
+        heading: "Improvement Roadmap",
+        type: "roadmap",
+        phases: [1, 2, 3].map(n => ({
+          phase: n,
+          label: n === 1 ? "Quick Wins (0-3 months)" : n === 2 ? "Medium Term (3-6 months)" : "Strategic (6-12 months)",
+          items: ALL_ITEMS.filter(i => rm[i.id]?.phase === n).map(i => ({
+            id: i.id,
+            param: i.param,
+            module: i.moduleName,
+            current: resolved[i.id]?.score,
+            target: rm[i.id]?.targetMaturity,
+            pain: resolved[i.id]?.pain,
+            priority: resolved[i.id]?.priority
+          }))
+        }))
+      }, {
+        heading: "Engagement Scope",
+        type: "scope",
+        client: engagement.clientName,
+        industry: engagement.industry,
+        region: engagement.region,
+        date: engagement.date,
+        lead: engagement.engagementLead,
+        stakeholders: engagement.stakeholders.map(s => ({
+          name: s.name,
+          role: s.role,
+          department: s.department,
+          seniority: s.seniority,
+          pillarFocus: s.coverageFocus
+        }))
+      }, {
+        heading: "Appendix A: Framework Reference",
+        type: "appendix",
+        pillars: UPM_FRAMEWORK.map(p => ({
+          name: p.name,
+          modules: p.modules.map(m => ({
+            name: m.name,
+            items: m.items.map(i => ({
+              id: i.id,
+              param: i.param,
+              desc: i.desc
+            }))
+          }))
+        }))
+      }, {
+        heading: "Appendix B: Scoring Methodology",
+        type: "appendix",
+        maturityScale: Object.entries(MATURITY_LABELS).map(([k, v]) => ({
+          score: k,
+          label: v
+        })),
+        painScale: PAIN_LEVELS.map((p, i) => ({
+          level: p,
+          numeric: i
+        })),
+        automationLevels: AUTOMATION_OPTIONS
+      }, {
+        heading: "Appendix C: Stakeholder Roster",
+        type: "appendix",
+        stakeholders: engagement.stakeholders.map(s => ({
+          name: s.name,
+          role: s.role,
+          department: s.department,
+          seniority: s.seniority,
+          coverageFocus: s.coverageFocus?.map(pid => UPM_FRAMEWORK.find(p => p.id === pid)?.name).filter(Boolean)
+        }))
+      }]
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], {
+      type: "application/json"
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `UPM_${type.toUpperCase()}_Structure_${engagement.clientName.replace(/\s/g, "_")}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+  const exportPDF = () => {
+    window.print();
+  };
+  const cards = [{
+    title: "Excel Workbook (7 tabs)",
+    desc: "Cover, Executive Summary, Assessment Data, Org Context, Roadmap, Stakeholder Responses (Internal), Reference.",
+    action: exportExcel,
+    icon: "📊",
+    btn: exporting ? "Generating..." : "Generate .xlsx"
+  }, {
+    title: "PowerPoint Structure (20 slides)",
+    desc: "Title, Agenda, Summary, Methodology, 6 Pillar Details, Pain Heatmap, Quadrant, Critical Gaps, Tool Landscape, 3 Roadmap Phases, Next Steps, 2 Appendices.",
+    action: () => exportJSON("pptx"),
+    icon: "📽️",
+    btn: "Export JSON (PPTX)"
+  }, {
+    title: "Word Structure (14 sections)",
+    desc: "Cover, TOC, Exec Summary, Methodology, Org Context, 6 Pillar Findings, Cross-cutting Analysis, Roadmap, Scope, 3 Appendices.",
+    action: () => exportJSON("docx"),
+    icon: "📄",
+    btn: "Export JSON (DOCX)"
+  }, {
+    title: "PDF Report",
+    desc: "Print current dashboard view as PDF via browser print dialog.",
+    action: exportPDF,
+    icon: "📑",
+    btn: "Print to PDF"
+  }];
+  return /*#__PURE__*/React.createElement("div", {
+    className: "max-w-3xl"
+  }, /*#__PURE__*/React.createElement(SectionHeader, {
+    sub: "Generate client-ready deliverables in multiple formats"
+  }, "Export Center"), /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl border p-4 mb-4 flex items-center gap-3",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "flex items-center gap-2 cursor-pointer"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: confidential,
+    onChange: ev => setConfidential(ev.target.checked),
+    className: "w-4 h-4 rounded"
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "text-sm font-medium",
+    style: {
+      color: C.navy
+    }
+  }, "CONFIDENTIAL watermark on exports")), confidential && /*#__PURE__*/React.createElement(Pill, {
+    label: "CONFIDENTIAL",
+    color: C.red,
+    small: true
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-4"
+  }, cards.map(c => /*#__PURE__*/React.createElement("div", {
+    key: c.title,
+    className: "bg-white rounded-xl border p-5 flex items-center gap-4",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-3xl"
+  }, c.icon), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold",
+    style: {
+      color: C.navy
+    }
+  }, c.title), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mt-0.5",
+    style: {
+      color: C.s400
+    }
+  }, c.desc)), /*#__PURE__*/React.createElement("button", {
+    onClick: c.action,
+    className: "px-4 py-2 rounded-lg text-xs font-medium text-white shrink-0",
+    style: {
+      backgroundColor: C.navy
+    }
+  }, c.btn)))));
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+   MAIN APP
+   ═══════════════════════════════════════════════════════════════════ */
+/* ═══════════════════════════════════════════════════════════════════
+   ADMIN VIEW (Password-protected framework configuration)
+   ═══════════════════════════════════════════════════════════════════ */
+function AdminView({
+  onClose,
+  onFrameworkSaved
+}) {
+  const [tab, setTab] = useState("framework");
+  const [fw, setFw] = useState(JSON.parse(JSON.stringify(UPM_FRAMEWORK)));
+  const [selType, setSelType] = useState(null);
+  const [selId, setSelId] = useState(null);
+  const [painLevels, setPainLevels] = useState([...PAIN_LEVELS]);
+  const [priorityOpts, setPriorityOpts] = useState([...PRIORITY_OPTIONS]);
+  const [saved, setSaved] = useState(false);
+  const [pwForm, setPwForm] = useState({
+    current: "",
+    newPw: "",
+    confirm: ""
+  });
+  const [pwMsg, setPwMsg] = useState(null);
+  const [expandedPillars, setExpandedPillars] = useState({});
+  const [expandedModules, setExpandedModules] = useState({});
+  const togglePillar = pid => setExpandedPillars(p => ({
+    ...p,
+    [pid]: !p[pid]
+  }));
+  const toggleModule = mid => setExpandedModules(m => ({
+    ...m,
+    [mid]: !m[mid]
+  }));
+  const findSelected = () => {
+    if (!selId) return null;
+    if (selType === "pillar") return fw.find(p => p.id === selId);
+    if (selType === "module") {
+      for (const p of fw) {
+        const m = p.modules.find(m => m.id === selId);
+        if (m) return {
+          ...m,
+          _pillarId: p.id
+        };
+      }
+    }
+    if (selType === "item") {
+      for (const p of fw) for (const m of p.modules) {
+        const it = m.items.find(i => i.id === selId);
+        if (it) return {
+          ...it,
+          _pillarId: p.id,
+          _moduleId: m.id
+        };
+      }
+    }
+    return null;
+  };
+  const selected = findSelected();
+  const updatePillar = (pid, field, val) => {
+    setFw(prev => prev.map(p => p.id === pid ? {
+      ...p,
+      [field]: val
+    } : p));
+  };
+  const updateModule = (pid, mid, field, val) => {
+    setFw(prev => prev.map(p => p.id === pid ? {
+      ...p,
+      modules: p.modules.map(m => m.id === mid ? {
+        ...m,
+        [field]: val
+      } : m)
+    } : p));
+  };
+  const updateItem = (pid, mid, iid, field, val) => {
+    setFw(prev => prev.map(p => p.id === pid ? {
+      ...p,
+      modules: p.modules.map(m => m.id === mid ? {
+        ...m,
+        items: m.items.map(i => i.id === iid ? {
+          ...i,
+          [field]: val
+        } : i)
+      } : m)
+    } : p));
+  };
+  const addPillar = () => {
+    const id = "P" + (fw.length + 1) + "_" + Date.now().toString(36);
+    const colors = PILLAR_COLORS.concat(["#6366F1", "#0EA5E9", "#059669"]);
+    setFw(prev => [...prev, {
+      id,
+      name: "New Pillar",
+      color: colors[prev.length % colors.length],
+      modules: []
+    }]);
+    setSelType("pillar");
+    setSelId(id);
+  };
+  const addModule = pid => {
+    const id = "M_" + Date.now().toString(36);
+    setFw(prev => prev.map(p => p.id === pid ? {
+      ...p,
+      modules: [...p.modules, {
+        id,
+        name: "New Module",
+        items: []
+      }]
+    } : p));
+    setSelType("module");
+    setSelId(id);
+    setExpandedPillars(p => ({
+      ...p,
+      [pid]: true
+    }));
+  };
+  const addItem = (pid, mid) => {
+    const id = "IT_" + Date.now().toString(36);
+    setFw(prev => prev.map(p => p.id === pid ? {
+      ...p,
+      modules: p.modules.map(m => m.id === mid ? {
+        ...m,
+        items: [...m.items, {
+          id,
+          param: "New Item",
+          desc: "Description",
+          scoringGuide: "1: No capability. 3: Standardized. 5: AI-Augmented."
+        }]
+      } : m)
+    } : p));
+    setSelType("item");
+    setSelId(id);
+    setExpandedPillars(p => ({
+      ...p,
+      [pid]: true
+    }));
+    setExpandedModules(m => ({
+      ...m,
+      [mid]: true
+    }));
+  };
+  const deletePillar = pid => {
+    const p = fw.find(x => x.id === pid);
+    const allItemIds = p.modules.flatMap(m => m.items.map(i => i.id));
+    const blocked = allItemIds.find(iid => hasScoresForItem(iid));
+    if (blocked) {
+      alert("Cannot delete pillar. Item '" + blocked + "' has scores in the current engagement. Create a new engagement first.");
+      return;
+    }
+    setFw(prev => prev.filter(x => x.id !== pid));
+    if (selId === pid) {
+      setSelType(null);
+      setSelId(null);
+    }
+  };
+  const deleteModule = (pid, mid) => {
+    const p = fw.find(x => x.id === pid);
+    const m = p?.modules.find(x => x.id === mid);
+    const blocked = m?.items.find(i => hasScoresForItem(i.id));
+    if (blocked) {
+      alert("Cannot delete module. Item '" + blocked.id + "' has scores in the current engagement.");
+      return;
+    }
+    setFw(prev => prev.map(p => p.id === pid ? {
+      ...p,
+      modules: p.modules.filter(m => m.id !== mid)
+    } : p));
+    if (selId === mid) {
+      setSelType(null);
+      setSelId(null);
+    }
+  };
+  const deleteItem = (pid, mid, iid) => {
+    if (hasScoresForItem(iid)) {
+      alert("Cannot delete item '" + iid + "'. It has scores in the current engagement.");
+      return;
+    }
+    setFw(prev => prev.map(p => p.id === pid ? {
+      ...p,
+      modules: p.modules.map(m => m.id === mid ? {
+        ...m,
+        items: m.items.filter(i => i.id !== iid)
+      } : m)
+    } : p));
+    if (selId === iid) {
+      setSelType(null);
+      setSelId(null);
+    }
+  };
+  const moveItem = (arr, idx, dir) => {
+    const newArr = [...arr];
+    const swapIdx = idx + dir;
+    if (swapIdx < 0 || swapIdx >= newArr.length) return newArr;
+    [newArr[idx], newArr[swapIdx]] = [newArr[swapIdx], newArr[idx]];
+    return newArr;
+  };
+  const saveFramework = () => {
+    saveAdminFramework(fw);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 3000);
+    if (onFrameworkSaved) onFrameworkSaved();
+  };
+  const saveScoring = () => {
+    saveAdminPainLevels(painLevels);
+    saveAdminPriorityOptions(priorityOpts);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 3000);
+  };
+  const changePassword = () => {
+    if (pwForm.current !== getAdminPassword()) {
+      setPwMsg({
+        type: "error",
+        text: "Current password is incorrect."
+      });
+      return;
+    }
+    if (pwForm.newPw.length < 4) {
+      setPwMsg({
+        type: "error",
+        text: "New password must be at least 4 characters."
+      });
+      return;
+    }
+    if (pwForm.newPw !== pwForm.confirm) {
+      setPwMsg({
+        type: "error",
+        text: "New password and confirmation do not match."
+      });
+      return;
+    }
+    setAdminPassword(pwForm.newPw);
+    setPwForm({
+      current: "",
+      newPw: "",
+      confirm: ""
+    });
+    setPwMsg({
+      type: "ok",
+      text: "Password changed."
+    });
+  };
+  const resetFramework = () => {
+    if (!confirm("Reset framework to factory defaults? This removes all admin customizations.")) return;
+    localStorage.removeItem(ADMIN_KEYS.framework);
+    localStorage.removeItem(ADMIN_KEYS.fwVersion);
+    setFw(JSON.parse(JSON.stringify(DEFAULT_FRAMEWORK)));
+    UPM_FRAMEWORK = JSON.parse(JSON.stringify(DEFAULT_FRAMEWORK));
+    recomputeFrameworkHelpers();
+    setSaved(true);
+    setTimeout(() => setSaved(false), 3000);
+  };
+  const resetScoring = () => {
+    localStorage.removeItem(ADMIN_KEYS.painLevels);
+    localStorage.removeItem(ADMIN_KEYS.priorityOptions);
+    PAIN_LEVELS = ["None", "Minor", "Moderate", "Severe", "Blocking"];
+    PRIORITY_OPTIONS = ["High", "Medium", "Low"];
+    rebuildPainMaps();
+    setPainLevels([...PAIN_LEVELS]);
+    setPriorityOpts([...PRIORITY_OPTIONS]);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 3000);
+  };
+  const allFwItems = fw.flatMap(p => p.modules.flatMap(m => m.items));
+  const allFwModules = fw.flatMap(p => p.modules);
+  const tabs = [{
+    id: "framework",
+    label: "Framework",
+    icon: "🏗️"
+  }, {
+    id: "scoring",
+    label: "Scoring Config",
+    icon: "📏"
+  }, {
+    id: "password",
+    label: "Password",
+    icon: "🔑"
+  }];
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontFamily: "'DM Sans',system-ui,sans-serif"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-6"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h1", {
+    className: "text-2xl font-bold",
+    style: {
+      color: C.navy
+    }
+  }, "Admin Configuration"), /*#__PURE__*/React.createElement("p", {
+    className: "text-sm mt-1",
+    style: {
+      color: C.s500
+    }
+  }, fw.length, " Pillars, ", allFwModules.length, " Modules, ", allFwItems.length, " Items")), /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-3"
+  }, saved && /*#__PURE__*/React.createElement("span", {
+    className: "text-sm font-medium",
+    style: {
+      color: C.green
+    }
+  }, "Saved"), /*#__PURE__*/React.createElement("button", {
+    onClick: onClose,
+    className: "px-4 py-2 rounded-lg text-sm font-medium text-white",
+    style: {
+      backgroundColor: C.navy
+    }
+  }, "Close Admin"))), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1 mb-6 p-1 rounded-lg",
+    style: {
+      backgroundColor: C.s100
+    }
+  }, tabs.map(t => /*#__PURE__*/React.createElement("button", {
+    key: t.id,
+    onClick: () => setTab(t.id),
+    className: `flex-1 py-2 px-3 rounded-md text-sm font-medium transition-colors ${tab === t.id ? "bg-white shadow-sm" : "hover:bg-white/50"}`,
+    style: {
+      color: tab === t.id ? C.navy : C.s500
+    }
+  }, t.icon, " ", t.label))), tab === "framework" && /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-6",
+    style: {
+      minHeight: 500
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "w-80 shrink-0 border rounded-xl overflow-hidden",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "p-3 flex items-center justify-between",
+    style: {
+      backgroundColor: C.s50,
+      borderBottom: `1px solid ${C.s200}`
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-xs font-bold",
+    style: {
+      color: C.s600
+    }
+  }, "FRAMEWORK TREE"), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-1"
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: addPillar,
+    className: "px-2 py-1 rounded text-xs font-medium text-white",
+    style: {
+      backgroundColor: C.teal
+    }
+  }, "+ Pillar"), /*#__PURE__*/React.createElement("button", {
+    onClick: resetFramework,
+    className: "px-2 py-1 rounded text-xs font-medium border",
+    style: {
+      color: C.s500,
+      borderColor: C.s300
+    }
+  }, "Reset"))), /*#__PURE__*/React.createElement("div", {
+    className: "overflow-y-auto",
+    style: {
+      maxHeight: 450
+    }
+  }, fw.map((p, pi) => /*#__PURE__*/React.createElement("div", {
+    key: p.id
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-1 px-3 py-2 cursor-pointer hover:bg-slate-50",
+    style: {
+      borderBottom: `1px solid ${C.s100}`
+    },
+    onClick: () => {
+      togglePillar(p.id);
+      setSelType("pillar");
+      setSelId(p.id);
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, expandedPillars[p.id] ? "▼" : "▶"), /*#__PURE__*/React.createElement("span", {
+    className: "w-2.5 h-2.5 rounded-full shrink-0",
+    style: {
+      backgroundColor: p.color
+    }
+  }), /*#__PURE__*/React.createElement("span", {
+    className: `text-sm flex-1 truncate ${selType === "pillar" && selId === p.id ? "font-bold" : ""}`,
+    style: {
+      color: selType === "pillar" && selId === p.id ? C.navy : C.s700
+    }
+  }, p.name), /*#__PURE__*/React.createElement("span", {
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, p.modules.reduce((a, m) => a + m.items.length, 0)), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      addModule(p.id);
+    },
+    className: "text-xs px-1 rounded",
+    style: {
+      color: C.teal
+    },
+    title: "Add module"
+  }, "+M"), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      if (pi > 0) setFw(prev => moveItem(prev, pi, -1));
+    },
+    className: "text-xs",
+    style: {
+      color: C.s400
+    },
+    title: "Move up"
+  }, "\u2191"), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      if (pi < fw.length - 1) setFw(prev => moveItem(prev, pi, 1));
+    },
+    className: "text-xs",
+    style: {
+      color: C.s400
+    },
+    title: "Move down"
+  }, "\u2193"), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      deletePillar(p.id);
+    },
+    className: "text-xs",
+    style: {
+      color: C.red
+    },
+    title: "Delete"
+  }, "\xD7")), expandedPillars[p.id] && p.modules.map((m, mi) => /*#__PURE__*/React.createElement("div", {
+    key: m.id
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-1 pl-7 pr-3 py-1.5 cursor-pointer hover:bg-slate-50",
+    style: {
+      borderBottom: `1px solid ${C.s50}`
+    },
+    onClick: () => {
+      toggleModule(m.id);
+      setSelType("module");
+      setSelId(m.id);
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, expandedModules[m.id] ? "▼" : "▶"), /*#__PURE__*/React.createElement("span", {
+    className: `text-xs flex-1 truncate ${selType === "module" && selId === m.id ? "font-bold" : ""}`,
+    style: {
+      color: selType === "module" && selId === m.id ? C.navy : C.s600
+    }
+  }, m.name), /*#__PURE__*/React.createElement("span", {
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, m.items.length), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      addItem(p.id, m.id);
+    },
+    className: "text-xs",
+    style: {
+      color: C.teal
+    },
+    title: "Add item"
+  }, "+I"), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      if (mi > 0) {
+        setFw(prev => prev.map(px => px.id === p.id ? {
+          ...px,
+          modules: moveItem(px.modules, mi, -1)
+        } : px));
+      }
+    },
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "\u2191"), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      if (mi < p.modules.length - 1) {
+        setFw(prev => prev.map(px => px.id === p.id ? {
+          ...px,
+          modules: moveItem(px.modules, mi, 1)
+        } : px));
+      }
+    },
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "\u2193"), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      deleteModule(p.id, m.id);
+    },
+    className: "text-xs",
+    style: {
+      color: C.red
+    }
+  }, "\xD7")), expandedModules[m.id] && m.items.map((it, ii) => /*#__PURE__*/React.createElement("div", {
+    key: it.id,
+    className: "flex items-center gap-1 pl-12 pr-3 py-1 cursor-pointer hover:bg-slate-50",
+    style: {
+      borderBottom: `1px solid ${C.s50}`,
+      backgroundColor: selType === "item" && selId === it.id ? "#EFF6FF" : "transparent"
+    },
+    onClick: () => {
+      setSelType("item");
+      setSelId(it.id);
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-xs flex-1 truncate",
+    style: {
+      color: selType === "item" && selId === it.id ? C.navy : C.s500
+    }
+  }, it.param || it.name || it.id), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      if (ii > 0) {
+        setFw(prev => prev.map(px => px.id === p.id ? {
+          ...px,
+          modules: px.modules.map(mx => mx.id === m.id ? {
+            ...mx,
+            items: moveItem(mx.items, ii, -1)
+          } : mx)
+        } : px));
+      }
+    },
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "\u2191"), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      if (ii < m.items.length - 1) {
+        setFw(prev => prev.map(px => px.id === p.id ? {
+          ...px,
+          modules: px.modules.map(mx => mx.id === m.id ? {
+            ...mx,
+            items: moveItem(mx.items, ii, 1)
+          } : mx)
+        } : px));
+      }
+    },
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "\u2193"), /*#__PURE__*/React.createElement("button", {
+    onClick: e => {
+      e.stopPropagation();
+      deleteItem(p.id, m.id, it.id);
+    },
+    className: "text-xs",
+    style: {
+      color: C.red
+    }
+  }, "\xD7"))))))))), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1 border rounded-xl p-5",
+    style: {
+      borderColor: C.s200
+    }
+  }, !selected && /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-center h-full"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-sm",
+    style: {
+      color: C.s400
+    }
+  }, "Select a pillar, module, or item from the tree to edit.")), selected && selType === "pillar" && /*#__PURE__*/React.createElement("div", {
+    className: "space-y-4"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold",
+    style: {
+      color: C.navy
+    }
+  }, "Edit Pillar"), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Pillar Name"), /*#__PURE__*/React.createElement("input", {
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm",
+    style: {
+      borderColor: C.s200
+    },
+    value: selected.name,
+    onChange: e => updatePillar(selId, "name", e.target.value)
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Color"), /*#__PURE__*/React.createElement("input", {
+    type: "color",
+    className: "mt-1 block w-16 h-8 rounded border cursor-pointer",
+    style: {
+      borderColor: C.s200
+    },
+    value: selected.color,
+    onChange: e => updatePillar(selId, "color", e.target.value)
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "pt-2 border-t",
+    style: {
+      borderColor: C.s100
+    }
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "ID: ", selId, " | Modules: ", selected.modules?.length || 0, " | Items: ", selected.modules?.reduce((a, m) => a + m.items.length, 0) || 0))), selected && selType === "module" && /*#__PURE__*/React.createElement("div", {
+    className: "space-y-4"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold",
+    style: {
+      color: C.navy
+    }
+  }, "Edit Module"), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Module Name"), /*#__PURE__*/React.createElement("input", {
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm",
+    style: {
+      borderColor: C.s200
+    },
+    value: selected.name,
+    onChange: e => updateModule(selected._pillarId, selId, "name", e.target.value)
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Parent Pillar"), /*#__PURE__*/React.createElement("select", {
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm bg-white",
+    style: {
+      borderColor: C.s200
+    },
+    value: selected._pillarId,
+    onChange: e => {
+      const fromPid = selected._pillarId;
+      const toPid = e.target.value;
+      if (fromPid === toPid) return;
+      const mod = fw.find(p => p.id === fromPid)?.modules.find(m => m.id === selId);
+      if (!mod) return;
+      setFw(prev => prev.map(p => {
+        if (p.id === fromPid) return {
+          ...p,
+          modules: p.modules.filter(m => m.id !== selId)
+        };
+        if (p.id === toPid) return {
+          ...p,
+          modules: [...p.modules, mod]
+        };
+        return p;
+      }));
+    }
+  }, fw.map(p => /*#__PURE__*/React.createElement("option", {
+    key: p.id,
+    value: p.id
+  }, p.name)))), /*#__PURE__*/React.createElement("div", {
+    className: "pt-2 border-t",
+    style: {
+      borderColor: C.s100
+    }
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "ID: ", selId, " | Items: ", selected.items?.length || 0))), selected && selType === "item" && /*#__PURE__*/React.createElement("div", {
+    className: "space-y-4"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold",
+    style: {
+      color: C.navy
+    }
+  }, "Edit Assessment Item"), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Item Name"), /*#__PURE__*/React.createElement("input", {
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm",
+    style: {
+      borderColor: C.s200
+    },
+    value: selected.param,
+    onChange: e => updateItem(selected._pillarId, selected._moduleId, selId, "param", e.target.value)
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Description"), /*#__PURE__*/React.createElement("textarea", {
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm",
+    style: {
+      borderColor: C.s200
+    },
+    rows: 3,
+    value: selected.desc,
+    onChange: e => updateItem(selected._pillarId, selected._moduleId, selId, "desc", e.target.value)
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Scoring Guidance (what does 1 vs 3 vs 5 mean)"), /*#__PURE__*/React.createElement("textarea", {
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm",
+    style: {
+      borderColor: C.s200
+    },
+    rows: 3,
+    value: selected.scoringGuide || "",
+    onChange: e => updateItem(selected._pillarId, selected._moduleId, selId, "scoringGuide", e.target.value)
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-2 gap-4"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Parent Pillar"), /*#__PURE__*/React.createElement("select", {
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm bg-white",
+    style: {
+      borderColor: C.s200
+    },
+    value: selected._pillarId,
+    disabled: true
+  }, fw.map(p => /*#__PURE__*/React.createElement("option", {
+    key: p.id,
+    value: p.id
+  }, p.name))), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mt-1",
+    style: {
+      color: C.s400
+    }
+  }, "Move via drag in tree (or delete and re-add)")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Parent Module"), /*#__PURE__*/React.createElement("select", {
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm bg-white",
+    style: {
+      borderColor: C.s200
+    },
+    value: selected._moduleId,
+    onChange: e => {
+      const fromMid = selected._moduleId;
+      const toMid = e.target.value;
+      if (fromMid === toMid) return;
+      const pid = selected._pillarId;
+      const item = fw.find(p => p.id === pid)?.modules.find(m => m.id === fromMid)?.items.find(i => i.id === selId);
+      if (!item) return;
+      setFw(prev => prev.map(p => p.id === pid ? {
+        ...p,
+        modules: p.modules.map(m => {
+          if (m.id === fromMid) return {
+            ...m,
+            items: m.items.filter(i => i.id !== selId)
+          };
+          if (m.id === toMid) return {
+            ...m,
+            items: [...m.items, item]
+          };
+          return m;
+        })
+      } : p));
+    }
+  }, fw.find(p => p.id === selected._pillarId)?.modules.map(m => /*#__PURE__*/React.createElement("option", {
+    key: m.id,
+    value: m.id
+  }, m.name))))), /*#__PURE__*/React.createElement("div", {
+    className: "pt-2 border-t",
+    style: {
+      borderColor: C.s100
+    }
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "ID: ", selId, " ", hasScoresForItem(selId) ? "| Has scores (cannot delete)" : ""))), selected && /*#__PURE__*/React.createElement("div", {
+    className: "mt-6"
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: saveFramework,
+    className: "px-5 py-2.5 rounded-lg text-sm font-medium text-white",
+    style: {
+      backgroundColor: C.teal
+    }
+  }, "Save Framework"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mt-2",
+    style: {
+      color: C.s400
+    }
+  }, "Changes apply to the master framework. New engagements will use the updated structure.")))), tab === "scoring" && /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-2 gap-6"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "border rounded-xl p-5",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-4"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold",
+    style: {
+      color: C.navy
+    }
+  }, "Pain Levels"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => setPainLevels(prev => [...prev, "New Level"]),
+    className: "text-xs px-2 py-1 rounded text-white",
+    style: {
+      backgroundColor: C.teal
+    }
+  }, "+ Add")), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-2"
+  }, painLevels.map((level, i) => /*#__PURE__*/React.createElement("div", {
+    key: i,
+    className: "flex items-center gap-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "w-3 h-3 rounded-full shrink-0",
+    style: {
+      backgroundColor: PAIN_COLOR_GRADIENT[Math.min(i, PAIN_COLOR_GRADIENT.length - 1)]
+    }
+  }), /*#__PURE__*/React.createElement("input", {
+    className: "flex-1 px-2 py-1 rounded border text-sm",
+    style: {
+      borderColor: C.s200
+    },
+    value: level,
+    onChange: e => {
+      const a = [...painLevels];
+      a[i] = e.target.value;
+      setPainLevels(a);
+    }
+  }), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      if (i > 0) {
+        const a = [...painLevels];
+        [a[i - 1], a[i]] = [a[i], a[i - 1]];
+        setPainLevels(a);
+      }
+    },
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "\u2191"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      if (i < painLevels.length - 1) {
+        const a = [...painLevels];
+        [a[i], a[i + 1]] = [a[i + 1], a[i]];
+        setPainLevels(a);
+      }
+    },
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "\u2193"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      if (painLevels.length > 2) setPainLevels(prev => prev.filter((_, j) => j !== i));
+    },
+    className: "text-xs",
+    style: {
+      color: C.red
+    }
+  }, "\xD7")))), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mt-3",
+    style: {
+      color: C.s400
+    }
+  }, "Order matters: first = lowest severity, last = highest. Min 2 levels.")), /*#__PURE__*/React.createElement("div", {
+    className: "border rounded-xl p-5",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-4"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold",
+    style: {
+      color: C.navy
+    }
+  }, "Priority Options"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => setPriorityOpts(prev => [...prev, "New"]),
+    className: "text-xs px-2 py-1 rounded text-white",
+    style: {
+      backgroundColor: C.teal
+    }
+  }, "+ Add")), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-2"
+  }, priorityOpts.map((opt, i) => /*#__PURE__*/React.createElement("div", {
+    key: i,
+    className: "flex items-center gap-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-xs w-4 text-center",
+    style: {
+      color: C.s400
+    }
+  }, i + 1), /*#__PURE__*/React.createElement("input", {
+    className: "flex-1 px-2 py-1 rounded border text-sm",
+    style: {
+      borderColor: C.s200
+    },
+    value: opt,
+    onChange: e => {
+      const a = [...priorityOpts];
+      a[i] = e.target.value;
+      setPriorityOpts(a);
+    }
+  }), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      if (i > 0) {
+        const a = [...priorityOpts];
+        [a[i - 1], a[i]] = [a[i], a[i - 1]];
+        setPriorityOpts(a);
+      }
+    },
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "\u2191"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      if (i < priorityOpts.length - 1) {
+        const a = [...priorityOpts];
+        [a[i], a[i + 1]] = [a[i + 1], a[i]];
+        setPriorityOpts(a);
+      }
+    },
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "\u2193"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      if (priorityOpts.length > 2) setPriorityOpts(prev => prev.filter((_, j) => j !== i));
+    },
+    className: "text-xs",
+    style: {
+      color: C.red
+    }
+  }, "\xD7")))), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mt-3",
+    style: {
+      color: C.s400
+    }
+  }, "Order: first = highest priority. Min 2 options.")), /*#__PURE__*/React.createElement("div", {
+    className: "col-span-2 flex gap-3"
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: saveScoring,
+    className: "px-5 py-2.5 rounded-lg text-sm font-medium text-white",
+    style: {
+      backgroundColor: C.teal
+    }
+  }, "Save Scoring Config"), /*#__PURE__*/React.createElement("button", {
+    onClick: resetScoring,
+    className: "px-4 py-2.5 rounded-lg text-sm font-medium border",
+    style: {
+      color: C.s500,
+      borderColor: C.s300
+    }
+  }, "Reset to Defaults"))), tab === "password" && /*#__PURE__*/React.createElement("div", {
+    className: "max-w-md border rounded-xl p-5",
+    style: {
+      borderColor: C.s200
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-sm font-bold mb-4",
+    style: {
+      color: C.navy
+    }
+  }, "Change Admin Password"), pwMsg && /*#__PURE__*/React.createElement("div", {
+    className: `mb-4 px-3 py-2 rounded-lg text-sm ${pwMsg.type === "ok" ? "bg-green-50 text-green-700" : "bg-red-50 text-red-700"}`
+  }, pwMsg.text), /*#__PURE__*/React.createElement("div", {
+    className: "space-y-3"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Current Password"), /*#__PURE__*/React.createElement("input", {
+    type: "password",
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm",
+    style: {
+      borderColor: C.s200
+    },
+    value: pwForm.current,
+    onChange: e => setPwForm({
+      ...pwForm,
+      current: e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "New Password"), /*#__PURE__*/React.createElement("input", {
+    type: "password",
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm",
+    style: {
+      borderColor: C.s200
+    },
+    value: pwForm.newPw,
+    onChange: e => setPwForm({
+      ...pwForm,
+      newPw: e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "text-xs font-medium",
+    style: {
+      color: C.s600
+    }
+  }, "Confirm New Password"), /*#__PURE__*/React.createElement("input", {
+    type: "password",
+    className: "w-full mt-1 px-3 py-2 rounded-lg border text-sm",
+    style: {
+      borderColor: C.s200
+    },
+    value: pwForm.confirm,
+    onChange: e => setPwForm({
+      ...pwForm,
+      confirm: e.target.value
+    })
+  })), /*#__PURE__*/React.createElement("button", {
+    onClick: changePassword,
+    className: "px-5 py-2.5 rounded-lg text-sm font-medium text-white",
+    style: {
+      backgroundColor: C.teal
+    }
+  }, "Change Password")), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mt-4",
+    style: {
+      color: C.s400
+    }
+  }, "Default password: TechM2026. Password is stored in browser localStorage.")));
+}
+function App() {
+  const [engagement, setEngagement] = useState(null);
+  const [view, setView] = useState("setup");
+  const [loading, setLoading] = useState(true);
+  const [showAdmin, setShowAdmin] = useState(false);
+  const [showPwGate, setShowPwGate] = useState(false);
+  const [pwInput, setPwInput] = useState("");
+  const [pwError, setPwError] = useState("");
+  const [pwLockout, setPwLockout] = useState(0);
+  const [pwAttempts, setPwAttempts] = useState(0);
+  useEffect(() => {
+    loadData().then(d => {
+      if (d) setEngagement(d);else setEngagement(generateSampleData());
+      setLoading(false);
+    });
+  }, []);
+  useEffect(() => {
+    if (engagement && !loading) {
+      const t = setTimeout(() => saveData(engagement), 500);
+      return () => clearTimeout(t);
+    }
+  }, [engagement, loading]);
+  const updateEngagement = useCallback(updated => {
+    setEngagement(updated);
+  }, []);
+  if (loading) return /*#__PURE__*/React.createElement("div", {
+    className: "h-screen flex items-center justify-center",
+    style: {
+      backgroundColor: C.s50
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "w-10 h-10 border-2 border-t-sky-500 rounded-full animate-spin",
+    style: {
+      borderColor: C.s200,
+      borderTopColor: C.teal
+    }
+  }));
+  const navItems = [{
+    id: "setup",
+    label: "Setup",
+    icon: "⚙️"
+  }, {
+    id: "capture",
+    label: "Data Capture",
+    icon: "📝"
+  }, {
+    id: "resolution",
+    label: "Resolution",
+    icon: "⚖️"
+  }, {
+    id: "dashboard",
+    label: "Dashboard",
+    icon: "📊"
+  }, {
+    id: "roadmap",
+    label: "Roadmap",
+    icon: "🗺️"
+  }, {
+    id: "export",
+    label: "Export",
+    icon: "📤"
+  }];
+  const divergences = engagement ? detectDivergences(engagement) : [];
+  const unresolvedCount = divergences.filter(d => !d.resolved).length;
+  return /*#__PURE__*/React.createElement("div", {
+    className: "h-screen flex overflow-hidden",
+    style: {
+      backgroundColor: C.s50,
+      fontFamily: "'DM Sans',system-ui,-apple-system,sans-serif"
+    }
+  }, /*#__PURE__*/React.createElement("link", {
+    href: "https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&display=swap",
+    rel: "stylesheet"
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "w-52 shrink-0 flex flex-col",
+    style: {
+      backgroundColor: C.navy
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "p-4"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-2.5"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs text-white",
+    style: {
+      backgroundColor: C.red
+    }
+  }, "U"), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("p", {
+    className: "text-white text-sm font-bold leading-tight"
+  }, "UPM Platform"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, "TechM Consulting")))), /*#__PURE__*/React.createElement("nav", {
+    className: "flex-1 px-2 py-2 space-y-0.5"
+  }, navItems.map(item => /*#__PURE__*/React.createElement("button", {
+    key: item.id,
+    onClick: () => setView(item.id),
+    className: `w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${view === item.id ? "bg-white/10 text-white" : "text-slate-400 hover:text-white hover:bg-white/5"}`
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-sm"
+  }, item.icon), /*#__PURE__*/React.createElement("span", null, item.label), item.id === "resolution" && unresolvedCount > 0 && /*#__PURE__*/React.createElement("span", {
+    className: "ml-auto w-5 h-5 rounded-full text-xs flex items-center justify-center text-white",
+    style: {
+      backgroundColor: C.red
+    }
+  }, unresolvedCount)))), engagement && /*#__PURE__*/React.createElement("div", {
+    className: "p-3 border-t border-white/10"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "text-xs font-medium text-white truncate"
+  }, engagement.clientName), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs",
+    style: {
+      color: C.s400
+    }
+  }, engagement.industry, " | ", engagement.stakeholders.length, " stakeholders"), /*#__PURE__*/React.createElement("button", {
+    onClick: async () => {
+      try {
+        await window.storage.delete("upm-v2-engagement");
+      } catch (e) {}
+      setEngagement(generateSampleData());
+      setView("setup");
+    },
+    className: "mt-2 text-xs px-2 py-1 rounded border border-white/20 text-slate-400 hover:text-white hover:border-white/40 transition-colors w-full"
+  }, "Reset to sample data"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      if (pwLockout > Date.now()) {
+        setPwError("Locked out. Try again in 30 seconds.");
+        setShowPwGate(true);
+        return;
+      }
+      setPwInput("");
+      setPwError("");
+      setShowPwGate(true);
+    },
+    className: "mt-1 text-xs px-2 py-1 rounded border border-white/10 text-slate-500 hover:text-slate-300 hover:border-white/20 transition-colors w-full flex items-center justify-center gap-1",
+    title: "Admin Configuration"
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 11
+    }
+  }, "\u2699"), " ", /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 10
+    }
+  }, "Admin")))), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1 overflow-y-auto"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "p-6 max-w-7xl mx-auto"
+  }, showAdmin ? /*#__PURE__*/React.createElement(AdminView, {
+    onClose: () => setShowAdmin(false),
+    onFrameworkSaved: () => {}
+  }) : /*#__PURE__*/React.createElement(React.Fragment, null, view === "setup" && engagement && /*#__PURE__*/React.createElement(SetupView, {
+    engagement: engagement,
+    onUpdate: updateEngagement
+  }), view === "capture" && engagement && /*#__PURE__*/React.createElement(DataCaptureView, {
+    engagement: engagement,
+    onUpdate: updateEngagement
+  }), view === "resolution" && engagement && /*#__PURE__*/React.createElement(ResolutionView, {
+    engagement: engagement,
+    onUpdate: updateEngagement
+  }), view === "dashboard" && engagement && /*#__PURE__*/React.createElement(DashboardView, {
+    engagement: engagement
+  }), view === "roadmap" && engagement && /*#__PURE__*/React.createElement(RoadmapView, {
+    engagement: engagement,
+    onUpdate: updateEngagement
+  }), view === "export" && engagement && /*#__PURE__*/React.createElement(ExportView, {
+    engagement: engagement
+  })))), showPwGate && /*#__PURE__*/React.createElement("div", {
+    className: "fixed inset-0 z-50 flex items-center justify-center",
+    style: {
+      backgroundColor: "rgba(0,0,0,0.5)"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-xl shadow-2xl p-6 w-80",
+    style: {
+      fontFamily: "'DM Sans',system-ui,sans-serif"
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "text-lg font-bold mb-1",
+    style: {
+      color: C.navy
+    }
+  }, "Admin Access"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs mb-4",
+    style: {
+      color: C.s500
+    }
+  }, "Enter the admin password to configure the assessment framework."), pwError && /*#__PURE__*/React.createElement("div", {
+    className: "mb-3 px-3 py-2 rounded-lg text-xs bg-red-50 text-red-700"
+  }, pwError), /*#__PURE__*/React.createElement("input", {
+    type: "password",
+    placeholder: "Password",
+    className: "w-full px-3 py-2 rounded-lg border text-sm mb-3",
+    style: {
+      borderColor: C.s200
+    },
+    value: pwInput,
+    onChange: e => setPwInput(e.target.value),
+    onKeyDown: e => {
+      if (e.key === "Enter") {
+        if (pwLockout > Date.now()) {
+          setPwError("Locked out. Try again in 30 seconds.");
+          return;
+        }
+        if (pwInput === getAdminPassword()) {
+          setShowPwGate(false);
+          setShowAdmin(true);
+          setPwAttempts(0);
+          setPwError("");
+        } else {
+          const next = pwAttempts + 1;
+          setPwAttempts(next);
+          if (next >= 3) {
+            setPwLockout(Date.now() + 30000);
+            setPwError("3 failed attempts. Locked for 30 seconds.");
+            setPwInput("");
+          } else {
+            setPwError("Incorrect password. Attempt " + next + " of 3.");
+          }
+        }
+      }
+    },
+    autoFocus: true
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-2"
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      if (pwLockout > Date.now()) {
+        setPwError("Locked out. Try again in 30 seconds.");
+        return;
+      }
+      if (pwInput === getAdminPassword()) {
+        setShowPwGate(false);
+        setShowAdmin(true);
+        setPwAttempts(0);
+        setPwError("");
+      } else {
+        const next = pwAttempts + 1;
+        setPwAttempts(next);
+        if (next >= 3) {
+          setPwLockout(Date.now() + 30000);
+          setPwError("3 failed attempts. Locked for 30 seconds.");
+          setPwInput("");
+        } else {
+          setPwError("Incorrect password. Attempt " + next + " of 3.");
+        }
+      }
+    },
+    className: "flex-1 py-2 rounded-lg text-sm font-medium text-white",
+    style: {
+      backgroundColor: C.teal
+    }
+  }, "Enter"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      setShowPwGate(false);
+      setPwInput("");
+      setPwError("");
+    },
+    className: "flex-1 py-2 rounded-lg text-sm font-medium border",
+    style: {
+      color: C.s500,
+      borderColor: C.s300
+    }
+  }, "Cancel")))));
+}
+    try {
+      var ls = document.getElementById("loading-screen");
+      if (ls) ls.style.display = "none";
+      var root = ReactDOM.createRoot(document.getElementById("root"));
+      root.render(React.createElement(App));
+      console.log("UPM Platform v2.2 mounted.");
+    } catch(e) {
+      console.error("Mount error:", e);
+      var ls2 = document.getElementById("loading-screen");
+      if (ls2) ls2.style.display = "none";
+      var es2 = document.getElementById("error-screen");
+      if (es2) es2.style.display = "flex";
+      var ed2 = document.getElementById("error-details");
+      if (ed2) ed2.textContent = e.message + "\n\n" + (e.stack || "");
+    }
+  </script>
+</body>
+</html>
